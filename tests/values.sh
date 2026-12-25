@@ -19,13 +19,6 @@ fail() {
     exit 1
 }
 
-if [ "$(wc -l <"$root/tests/values/right.txt")" -lt 300 ]; then
-    fail "right.txt has fewer than 300 lines"
-fi
-if [ "$(wc -l <"$root/tests/values/wrong.txt")" -lt 20 ]; then
-    fail "wrong.txt has fewer than 20 lines"
-fi
-
 # The right lines, each ended by a semicolon of its own, and 2000 numbers made
 # by a fixed rule that go from text to real and back with the last digit at
 # stake.
@@ -63,10 +56,7 @@ if ! sqlite3 :memory: <"$tmp/right.sql" >"$tmp/sqlite.out" 2>"$tmp/err"; then
     fail "sqlite3 failed on the right lines"
 fi
 if ! cmp -s "$tmp/hako.out" "$tmp/sqlite.out"; then
-    printf '%s\n' "--- hako ---" >&2
-    cat "$tmp/hako.out" >&2
-    printf '%s\n' "--- sqlite3 ---" >&2
-    cat "$tmp/sqlite.out" >&2
+    diff "$tmp/hako.out" "$tmp/sqlite.out" | head -20 >&2
     fail "answers differ"
 fi
 

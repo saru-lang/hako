@@ -135,7 +135,8 @@ private fn ofText(called: Bytes, args: List[record.Value]) -> record.Value:
     require isKnown(called) and takes(called, len(args)) and len(args) > 0
     s = value.textOf(args[0])
     if called == "length":
-        return record.Integer(len(s) if args[0] is Blob else charsIn(s, 0))
+        # What stands behind a byte that is 0 does not count in a text.
+        return record.Integer(len(s) if args[0] is Blob else charsIn(s[:zeroAt(s, 0)], 0))
     if called == "lower":
         return record.Text(strings.toLower(s))
     if called == "upper":
@@ -159,6 +160,12 @@ private fn charsIn(s: Bytes, i: int) -> n: int:
     if i < 0 or i >= len(s):
         return 0
     return 1 + charsIn(s, value.charEnd(s, i))
+
+# Where the next byte that is 0 stands, or the end.
+private fn zeroAt(s: Bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at <= len(s) or at == i)
+    return zeroAt(s, i + 1) if 0 <= i < len(s) and s[i] != 0 else i
 
 # The place of a part, counted from 1, or 0 if it is nowhere. It is counted in
 # bytes if both are blobs, and else in characters.

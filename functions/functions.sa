@@ -226,7 +226,7 @@ impl ofText(called: Bytes, args: List[record.Value]) -> record.Value:
     if called == "length":
         if args[0] is Blob:
             return record.Integer(len(s))
-        return record.Integer(charsIn(s, 0))
+        return record.Integer(charsIn(s[:zeroAt(s, 0)], 0))
     if called == "lower":
         return record.Text(strings.toLower(s))
     if called == "upper":
@@ -272,6 +272,17 @@ impl charsIn(s: Bytes, i: int) -> n: int:
     proof:
         assert charsIn(s, at) == 0
     return count
+
+impl zeroAt(s: Bytes, i: int) -> at: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and s[at] != 0:
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant zeroAt(s, i) == zeroAt(s, at)
+        decreases len(s) - at
+        at += 1
+    return at
 
 impl placeOf(v: record.Value, part: record.Value) -> int:
     whole = value.textOf(v)
