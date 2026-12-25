@@ -219,6 +219,7 @@ private fn isOneOf(s: Bytes, p: int, end: int, these: Bytes, i: int) -> bool:
 # of them are.
 private fn wantedEnd(s: Bytes, i: int, found: int, these: Bytes) -> int:
     decreases len(s) - i
+    ensure result == found or i <= result and result <= len(s)
     if i < 0 or i >= len(s):
         return found
     next = value.charEnd(s, i)

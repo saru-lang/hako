@@ -1,0 +1,541 @@
+use record
+use std.math.big
+use std.strings
+use value
+
+impl call(
+    name: Bytes, args: List[record.Value], by: value.Collation
+) -> Result[record.Value, Problem]:
+    called = strings.toLower(name)
+    proof:
+        assert strings.toLower(name) == called
+    if not isKnown(called):
+        return Err(Unknown)
+    proof:
+        assert isKnown(strings.toLower(name))
+    if not takes(called, len(args)):
+        return Err(WrongCount)
+    proof:
+        assert takes(strings.toLower(name), len(args))
+    if called == "abs":
+        return size_(args[0])
+    proof:
+        assert strings.toLower(name) != "abs"
+    if called == "min" or called == "max":
+        proof:
+            assert strings.toLower(name) == "min" or strings.toLower(name) == "max"
+        if hasNull(args):
+            proof:
+                assert hasNull(args)
+                assert record.Null
+                    == (
+                        record.Null
+                            if hasNull(args)
+                            else furthest(args, 1, args[0], strings.toLower(name) == "max", by)
+                    )
+            return Ok(record.Null)
+        proof:
+            assert not hasNull(args)
+            assert furthest(args, 1, args[0], called == "max", by)
+                == furthest(args, 1, args[0], strings.toLower(name) == "max", by)
+        return Ok(furthest(args, 1, args[0].clone(), called == "max", by))
+    proof:
+        assert not (strings.toLower(name) == "min" or strings.toLower(name) == "max")
+    if called == "coalesce" or called == "ifnull":
+        return Ok(firstThere(args, 0))
+    proof:
+        assert not (strings.toLower(name) == "coalesce" or strings.toLower(name) == "ifnull")
+    if called == "iif":
+        if value.truth(args[0]) == Some(true):
+            return Ok(args[1].clone())
+        return Ok(args[2].clone())
+    proof:
+        assert strings.toLower(name) != "iif"
+    if called == "nullif":
+        proof:
+            assert strings.toLower(name) == "nullif"
+        if isEqual(args[0], args[1], by):
+            proof:
+                assert isEqual(args[0], args[1], by)
+                assert record.Null == (record.Null if isEqual(args[0], args[1], by) else args[0])
+            return Ok(record.Null)
+        proof:
+            assert not isEqual(args[0], args[1], by)
+        return Ok(args[0].clone())
+    proof:
+        assert strings.toLower(name) != "nullif"
+    if called == "typeof":
+        proof:
+            assert strings.toLower(name) == "typeof"
+        k = kindOf(args[0])
+        proof:
+            assert k == kindOf(args[0])
+        return Ok(record.Text(k))
+    proof:
+        assert strings.toLower(name) != "typeof"
+    if called == "hex":
+        proof:
+            assert strings.toLower(name) == "hex"
+        h = hexOf(value.textOf(args[0]))
+        proof:
+            assert h == hexOf(value.textOf(args[0]))
+        return Ok(record.Text(h))
+    proof:
+        assert strings.toLower(name) != "hex"
+    if hasNull(args):
+        return Ok(record.Null)
+    return Ok(ofText(strings.toLower(name), args))
+
+impl isKnown(called: Bytes) -> bool:
+    known = [
+        "abs",
+        "coalesce",
+        "hex",
+        "ifnull",
+        "iif",
+        "instr",
+        "length",
+        "lower",
+        "ltrim",
+        "max",
+        "min",
+        "nullif",
+        "replace",
+        "rtrim",
+        "substr",
+        "substring",
+        "trim",
+        "typeof",
+        "upper"
+    ]
+    mut found = false
+    for i in range(len(known)):
+        invariant found == (called in known[:i])
+        if known[i] == called:
+            found = true
+    return found
+
+impl size_(v: record.Value) -> Result[record.Value, Problem]:
+    match v:
+        case Null:
+            return Ok(record.Null)
+        case Integer(n):
+            proof:
+                assert value.least <= n and n <= value.most
+                assert value.least == -9223372036854775807 - 1
+            if n == -9223372036854775807 - 1:
+                proof:
+                    assert n <= value.least
+                return Err(Overflow)
+            proof:
+                assert value.least < n
+            if n < 0:
+                proof:
+                    assert -n <= value.most and value.least <= -n
+                return Ok(record.Integer(-n))
+            proof:
+                assert 0 <= n and n <= value.most
+            return Ok(record.Integer(n))
+        case _:
+            return Ok(record.Real(float.abs(value.floatOf(v))))
+
+impl hasNull(args: List[record.Value]) -> bool:
+    mut found = false
+    for i in range(len(args)):
+        invariant found == any(a is Null for a in args[:i])
+        if args[i] is Null:
+            found = true
+    return found
+
+impl furthest(
+    args: List[record.Value], i: int, best: record.Value, largest: bool, by: value.Collation
+) -> record.Value:
+    if i < 0 or i >= len(args):
+        return best.clone()
+    mut at = i
+    mut cur = best.clone()
+    while at < len(args):
+        invariant 0 <= i and i <= at and at <= len(args)
+        invariant furthest(args, i, best, largest, by) == furthest(args, at, cur, largest, by)
+        decreases len(args) - at
+        found = value.compare(cur, args[at], by)
+        better = found < 0 if largest else found >= 0
+        proof:
+            was = cur
+        if better:
+            cur = args[at].clone()
+        proof:
+            assert furthest(args, at, was, largest, by)
+                == furthest(args, at + 1, args[at] if better else was, largest, by)
+            assert cur == (args[at] if better else was)
+        at += 1
+    proof:
+        assert furthest(args, at, cur, largest, by) == cur
+    return cur
+
+impl firstThere(args: List[record.Value], i: int) -> record.Value:
+    if i < 0 or i >= len(args):
+        return record.Null
+    mut at = i
+    while at < len(args):
+        invariant 0 <= i and i <= at and at <= len(args)
+        invariant firstThere(args, i) == firstThere(args, at)
+        decreases len(args) - at
+        if not (args[at] is Null):
+            proof:
+                assert firstThere(args, at) == args[at]
+            return args[at].clone()
+        proof:
+            assert firstThere(args, at) == firstThere(args, at + 1)
+        at += 1
+    proof:
+        assert firstThere(args, at) == record.Null
+    return record.Null
+
+impl hexOf(s: Bytes) -> Bytes:
+    mut out: Bytes = []
+    for i in range(len(s)):
+        invariant out + hexOf(s[i:]) == hexOf(s)
+        c = s[i]
+        high = hexDigitOf(c // 16)
+        low = hexDigitOf(c % 16)
+        proof:
+            before = out
+            assert hexDigit(c // 16) == high and hexDigit(c % 16) == low
+            assert hexOf(s[i:]) == [hexDigit(c // 16), hexDigit(c % 16)] + hexOf(s[i + 1:])
+        out.push(high)
+        out.push(low)
+        proof:
+            assert out == before + [high, low]
+            assert before + ([hexDigit(c // 16), hexDigit(c % 16)] + hexOf(s[i + 1:]))
+                == (before + [hexDigit(c // 16), hexDigit(c % 16)]) + hexOf(s[i + 1:])
+            assert out + hexOf(s[i + 1:]) == hexOf(s)
+    proof:
+        assert s[len(s):] == ""
+        assert hexOf(s[len(s):]) == ""
+        assert out == hexOf(s)
+    return out
+
+fn hexDigitOf(n: int) -> int:
+    require 0 <= n and n < 16
+    ensure result == hexDigit(n)
+    return '0' + n if n < 10 else 'A' + n - 10
+
+impl ofText(called: Bytes, args: List[record.Value]) -> record.Value:
+    s = value.textOf(args[0])
+    if called == "length":
+        if args[0] is Blob:
+            return record.Integer(len(s))
+        return record.Integer(charsIn(s, 0))
+    if called == "lower":
+        return record.Text(strings.toLower(s))
+    if called == "upper":
+        return record.Text(strings.toUpper(s))
+    if called == "instr":
+        return record.Integer(placeOf(args[0], args[1]))
+    if called == "replace":
+        part = value.textOf(args[1])
+        if part == "":
+            return record.Text(s)
+        return record.Text(strings.replace(s, part, value.textOf(args[2])))
+    if called == "substr" or called == "substring":
+        return cutOut(args)
+    mut these = " ".own()
+    if len(args) == 2:
+        these = value.textOf(args[1])
+    mut from = unwantedEnd(s, 0, these)
+    if called == "rtrim":
+        from = 0
+    mut to = len(s)
+    if called != "ltrim":
+        to = wantedEnd(s, from, from, these)
+    proof:
+        assert 0 <= from and from <= to and to <= len(s)
+    return record.Text(s[from:to].own())
+
+impl charsIn(s: Bytes, i: int) -> n: int:
+    if i < 0 or i >= len(s):
+        return 0
+    mut at = i
+    mut count = 0
+    while at < len(s):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant 0 <= count and count <= at - i
+        invariant count + charsIn(s, at) == charsIn(s, i)
+        decreases len(s) - at
+        to = value.charEnd(s, at)
+        proof:
+            assert at < to and to <= len(s)
+            assert charsIn(s, at) == 1 + charsIn(s, to)
+        count += 1
+        at = to
+    proof:
+        assert charsIn(s, at) == 0
+    return count
+
+impl placeOf(v: record.Value, part: record.Value) -> int:
+    whole = value.textOf(v)
+    partText = value.textOf(part)
+    match strings.index(whole, partText):
+        case None:
+            return 0
+        case Some(at):
+            proof:
+                strings.indexAt(whole, partText)
+                assert strings.isAt(whole, partText, at)
+                assert 0 <= at and at <= len(whole)
+                assert at + len(partText) <= len(whole)
+                if len(partText) == 0:
+                    strings.indexIsFirst(whole, partText)
+                    assert strings.isAt(whole, partText, 0)
+                    assert at == 0
+                assert at < value.most
+            if v is Blob and part is Blob:
+                return at + 1
+            proof:
+                assert 0 <= at and at < len(whole) or at == 0
+                assert at <= len(whole)
+            return charsIn(whole[:at], 0) + 1
+
+impl cutOut(args: List[record.Value]) -> record.Value:
+    s = value.textOf(args[0])
+    isBlob = args[0] is Blob
+    mut n = charsIn(s, 0)
+    if isBlob:
+        n = len(s)
+    first = value.integerOf(args[1])
+    mut many = n + 1
+    if len(args) == 3:
+        many = value.integerOf(args[2])
+    zero = big.Int.of(0)
+    nBig = big.Int.of(n)
+    mut fromBig = big.Int.of(n)
+    if first < 0:
+        fromBig.add(big.Int.of(first))
+    else:
+        fromBig = big.Int.of(first)
+        fromBig.sub(big.Int.of(1))
+    manyBig = big.Int.of(many)
+    mut startBig = fromBig.clone()
+    if many < 0:
+        startBig.add(manyBig)
+    mut endBig = fromBig.clone()
+    if many >= 0:
+        endBig.add(manyBig)
+    mut lowBig = startBig.clone()
+    if lowBig.before(zero):
+        lowBig = big.Int.of(0)
+    proof:
+        from0 = n + first if first < 0 else first - 1
+        start0 = from0 + many if many < 0 else from0
+        end0 = from0 if many < 0 else from0 + many
+        low0 = 0 if start0 < 0 else start0
+        assert fromBig == from0
+        assert startBig == start0
+        assert endBig == end0
+        assert lowBig == low0
+        assert 0 <= n and n <= value.most
+    mut low = 0
+    if nBig.before(lowBig):
+        low = n
+    else:
+        match lowBig.value():
+            case Some(v):
+                low = v
+            case None:
+                proof:
+                    assert false
+                low = 0
+    mut end = 0
+    if endBig.before(zero):
+        end = 0
+    elif nBig.before(endBig):
+        end = n
+    else:
+        match endBig.value():
+            case Some(v):
+                end = v
+            case None:
+                proof:
+                    assert false
+                end = 0
+    proof:
+        assert low == (n if low0 > n else low0)
+        assert end == (0 if end0 < 0 else n if end0 > n else end0)
+        assert 0 <= low and low <= n and 0 <= end and end <= n
+    if end <= low:
+        proof:
+            assert end0 <= low0 or low0 >= n
+            if isBlob:
+                assert s[low0:end0] == ""
+            else:
+                at0 = charAt(s, 0, low0)
+                to0 = charAt(s, at0, end0 - low0)
+                if end0 <= low0:
+                    assert to0 == at0
+                else:
+                    assert low0 >= n and n == charsIn(s, 0)
+                    charAtEnd(s, 0, low0)
+                    assert at0 == len(s)
+                    assert to0 == at0
+                assert s[at0:to0] == ""
+        if isBlob:
+            return record.Blob("".own())
+        return record.Text("".own())
+    proof:
+        assert low0 < n and low == low0
+        assert end0 > low0 and end <= end0
+        assert end == (n if end0 > n else end0)
+    if isBlob:
+        proof:
+            if end0 > len(s):
+                assert s[low:end0] == s[low:len(s)]
+            assert s[low:end] == s[low0:end0]
+        return record.Blob(s[low:end].own())
+    at = charAt(s, 0, low)
+    to = charAt(s, at, end - low)
+    proof:
+        assert low <= charsIn(s, 0)
+        charAtCounts(s, 0, low)
+        assert charsIn(s, at) == n - low
+        assert end - low <= charsIn(s, at)
+        charAtCounts(s, at, end - low)
+        assert charsIn(s, to) == n - end
+        assert 0 <= at and at <= to and to <= len(s)
+        if end0 > n:
+            assert end0 - low >= charsIn(s, at)
+            charAtEnd(s, at, end0 - low)
+            assert charAt(s, at, end0 - low) == len(s)
+            assert end - low >= charsIn(s, at)
+            charAtEnd(s, at, end - low)
+            assert to == len(s)
+            assert charAt(s, at, end0 - low) == to
+        assert s[at:to] == s[at:charAt(s, at, end0 - low)]
+    return record.Text(s[at:to].own())
+
+proof charAtEnd(s: Bytes, i: int, n: int):
+    require 0 <= i and i <= len(s)
+    ensure n < charsIn(s, i) or charAt(s, i, n) == len(s)
+    decreases n
+    if n <= 0:
+        if i < len(s):
+            assert charsIn(s, i) >= 1
+        else:
+            assert i == len(s)
+            assert charAt(s, i, n) == i
+        return
+    if i >= len(s):
+        assert i == len(s)
+        assert charAt(s, i, n) == i
+        return
+    to = value.charEnd(s, i)
+    assert to > i and to <= len(s)
+    assert charsIn(s, i) == 1 + charsIn(s, to)
+    assert charAt(s, i, n) == charAt(s, to, n - 1)
+    charAtEnd(s, to, n - 1)
+
+proof charAtCounts(s: Bytes, i: int, n: int):
+    require 0 <= i and i <= len(s) and 0 <= n and n <= charsIn(s, i)
+    ensure charsIn(s, charAt(s, i, n)) == charsIn(s, i) - n
+    decreases n
+    if n == 0:
+        assert charAt(s, i, 0) == i
+        return
+    assert i < len(s)
+    to = value.charEnd(s, i)
+    assert to > i and to <= len(s)
+    assert charsIn(s, i) == 1 + charsIn(s, to)
+    assert charAt(s, i, n) == charAt(s, to, n - 1)
+    assert n - 1 <= charsIn(s, to)
+    charAtCounts(s, to, n - 1)
+
+impl charAt(s: Bytes, i: int, n: int) -> at: int:
+    if n <= 0 or i < 0 or i >= len(s):
+        return i
+    mut at = i
+    mut left = n
+    while left > 0 and at < len(s):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant 0 <= left and left <= n
+        invariant charAt(s, i, n) == charAt(s, at, left)
+        decreases len(s) - at
+        to = value.charEnd(s, at)
+        proof:
+            assert at < to and to <= len(s)
+            assert charAt(s, at, left) == charAt(s, to, left - 1)
+        at = to
+        left -= 1
+    proof:
+        assert charAt(s, at, left) == at
+    return at
+
+impl unwantedEnd(s: Bytes, i: int, these: Bytes) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and isOneOfIn(s, at, value.charEnd(s, at), these, 0):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant unwantedEnd(s, i, these) == unwantedEnd(s, at, these)
+        decreases len(s) - at
+        to = value.charEnd(s, at)
+        proof:
+            assert at < to and to <= len(s)
+            assert unwantedEnd(s, at, these) == unwantedEnd(s, to, these)
+        at = to
+    proof:
+        assert unwantedEnd(s, at, these) == at
+    return at
+
+fn isOneOfIn(s: Bytes, p: int, end: int, these: Bytes, i: int) -> bool:
+    require 0 <= p and p <= end and end <= len(s)
+    ensure result == isOneOf(s, p, end, these, i)
+    if i < 0 or i >= len(these):
+        return false
+    mut at = i
+    mut found = false
+    while at < len(these) and not found:
+        invariant 0 <= i and i <= at and at <= len(these)
+        invariant isOneOf(s, p, end, these, i) == (found or isOneOf(s, p, end, these, at))
+        decreases len(these) - at
+        to = value.charEnd(these, at)
+        proof:
+            assert at < to and to <= len(these)
+            assert isOneOf(s, p, end, these, at)
+                == (s[p:end] == these[at:to] or isOneOf(s, p, end, these, to))
+        if s[p:end] == these[at:to]:
+            proof:
+                assert isOneOf(s, p, end, these, i)
+            found = true
+        else:
+            proof:
+                assert isOneOf(s, p, end, these, at) == isOneOf(s, p, end, these, to)
+        at = to
+    proof:
+        if not found:
+            assert isOneOf(s, p, end, these, at) == false
+        assert isOneOf(s, p, end, these, i) == found
+    return found
+
+impl wantedEnd(s: Bytes, i: int, found: int, these: Bytes) -> int:
+    if i < 0 or i >= len(s):
+        return found
+    mut at = i
+    mut cur = found
+    while at < len(s):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant cur == found or i <= cur and cur <= len(s)
+        invariant wantedEnd(s, i, found, these) == wantedEnd(s, at, cur, these)
+        decreases len(s) - at
+        to = value.charEnd(s, at)
+        proof:
+            assert at < to and to <= len(s)
+            assert wantedEnd(s, at, cur, these)
+                == wantedEnd(s, to, cur if isOneOf(s, at, to, these, 0) else to, these)
+        if not isOneOfIn(s, at, to, these, 0):
+            proof:
+                assert i <= to and to <= len(s)
+            cur = to
+        at = to
+    proof:
+        assert wantedEnd(s, at, cur, these) == cur
+    return cur
