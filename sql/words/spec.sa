@@ -76,6 +76,7 @@ law inOrder(s: Bytes, i: int):
 
 private fn from(s: Bytes, at: int) -> Result[List[Token], SyntaxError]:
     decreases len(s) - at
+    ensure result is Ok or 0 <= result.why.at and result.why.at <= len(s)
     start = skipped(s, at)
     if start < 0 or start >= len(s):
         return Ok([])
@@ -86,6 +87,7 @@ private fn from(s: Bytes, at: int) -> Result[List[Token], SyntaxError]:
 # The word at a place, where neither a space nor a comment begins.
 private fn wordAt(s: Bytes, at: int) -> r: Result[Token, SyntaxError]:
     require 0 <= at < len(s)
+    ensure r is Ok or r.why.at == at
     ensure r is Err or r.value.start == at < r.value.end <= len(s)
     c = s[at]
     next = byteAt(s, at + 1)

@@ -1,0 +1,315 @@
+use std.encoding.hex
+use std.strconv
+
+impl skipped(s: Bytes, at: int) -> int:
+    mut i = at
+    while 0 <= i and i < len(s):
+        invariant skipped(s, at) == skipped(s, i)
+        decreases len(s) - i
+        if isSpace(s[i]):
+            assert skipped(s, i) == skipped(s, i + 1)
+            i += 1
+        elif i + 1 < len(s) and s[i:i + 2] == "--":
+            j = lineEnd(s, i + 2)
+            assert skipped(s, i) == skipped(s, j)
+            i = j
+        elif i + 2 < len(s) and s[i:i + 2] == "/*":
+            j = commentEnd(s, i + 2)
+            assert skipped(s, i) == skipped(s, j)
+            i = j
+        else:
+            assert i + 1 >= len(s) or s[i:i + 2] != "--"
+            assert i + 2 >= len(s) or s[i:i + 2] != "/*"
+            break
+    assert skipped(s, i) == i
+    assert skipped(s, at) == i
+    return i
+
+impl lineEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while 0 <= i and i < len(s) and s[i] != '\n':
+        invariant lineEnd(s, at) == lineEnd(s, i)
+        decreases len(s) - i
+        assert lineEnd(s, i) == lineEnd(s, i + 1)
+        i += 1
+    assert lineEnd(s, i) == i
+    assert lineEnd(s, at) == i
+    return i
+
+impl commentEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while 0 <= i and i < len(s):
+        invariant commentEnd(s, at) == commentEnd(s, i)
+        decreases len(s) - i
+        if i + 1 < len(s) and s[i:i + 2] == "*/":
+            assert commentEnd(s, i) == i + 2
+            assert commentEnd(s, at) == i + 2
+            return i + 2
+        assert i + 1 >= len(s) or s[i:i + 2] != "*/"
+        assert commentEnd(s, i) == commentEnd(s, i + 1)
+        i += 1
+    assert commentEnd(s, i) == i
+    assert commentEnd(s, at) == i
+    return i
+
+impl read(s: Bytes) -> Result[List[Token], SyntaxError]:
+    ensure result is Ok or 0 <= result.why.at and result.why.at <= len(s)
+    mut out: List[Token] = []
+    mut at = 0
+    while true:
+        invariant 0 <= at and at <= len(s)
+        invariant from(s, 0) is Err and from(s, at) is Err and from(s, 0).why == from(s, at).why
+            or from(s, 0) is Ok
+                and from(s, at) is Ok
+                and from(s, 0).value == out + from(s, at).value
+        decreases len(s) - at
+        start = skipped(s, at)
+        if start < 0 or start >= len(s):
+            assert from(s, at) == Ok([])
+            assert from(s, 0) is Ok
+            assert from(s, 0).value == out
+            return Ok(out)
+        match wordAt(s, start):
+            case Err(why):
+                assert from(s, at) == Err(why)
+                assert from(s, 0) is Err and from(s, 0).why == why
+                return Err(why)
+            case Ok(first):
+                end = first.end
+                assert from(s, end) is Err
+                        and from(s, at) is Err
+                        and from(s, at).why == from(s, end).why
+                    or from(s, end) is Ok
+                        and from(s, at) is Ok
+                        and from(s, at).value == [first] + from(s, end).value
+                proof:
+                    before = out
+                    item = first
+                    assert before + ([item] + from(s, end).value)
+                        == before + [item] + from(s, end).value
+                out.push(first)
+                proof:
+                    assert out == before + [item]
+                at = end
+
+proof inOrder(s: Bytes, i: int):
+    assert from(s, 0) is Ok
+    fromOrder(s, 0, i)
+
+proof fromOrder(s: Bytes, at: int, i: int):
+    require 0 <= at and at <= len(s)
+    require from(s, at) is Ok and 0 <= i < len(from(s, at).value)
+    ensure at <= from(s, at).value[i].start
+    ensure 0 <= from(s, at).value[i].start < from(s, at).value[i].end <= len(s)
+    ensure i == 0 or from(s, at).value[i - 1].end <= from(s, at).value[i].start
+    decreases len(s) - at
+    start = skipped(s, at)
+    assert at <= start and start <= len(s)
+    assert start < len(s)
+    assert wordAt(s, start) is Ok
+    first = wordAt(s, start).value
+    assert from(s, first.end) is Ok
+    rest = from(s, first.end).value
+    assert from(s, at) == Ok([first] + rest)
+    assert 0 <= first.start and first.start < first.end and first.end <= len(s)
+    assert first.start == start and first.end > at
+    if i == 0:
+        assert from(s, at).value[0] == first
+        return
+    assert 0 <= first.end and first.end <= len(s)
+    assert len(s) - first.end < len(s) - at
+    fromOrder(s, first.end, i - 1)
+    assert from(s, at).value[i] == rest[i - 1]
+    if i == 1:
+        assert from(s, at).value[0].end <= from(s, at).value[1].start
+        return
+    assert from(s, at).value[i - 1].end == rest[i - 2].end
+    assert from(s, at).value[i].start == rest[i - 1].start
+
+impl wordAt(s: Bytes, at: int) -> Result[Token, SyntaxError]:
+    ensure result is Ok or result.why.at == at
+    c = s[at]
+    next = byteAt(s, at + 1)
+    if c == '\'' or c == '"' or c == '`':
+        held = quoted(s, at + 1, c, "")
+        if held is None:
+            return Err(SyntaxError(at))
+        text = held.value.text.own()
+        if c == '\'':
+            return Ok(Token(Text(text), at, held.value.end))
+        return Ok(Token(Quoted(text), at, held.value.end))
+    if c == '[':
+        held = bracketed(s, at + 1, "")
+        if held is None:
+            return Err(SyntaxError(at))
+        return Ok(Token(Quoted(held.value.text.own()), at, held.value.end))
+    if (c == 'x' or c == 'X') and next == '\'':
+        held = quoted(s, at + 2, '\'', "")
+        if held is None:
+            return Err(SyntaxError(at))
+        bytes = hex.decode(held.value.text)
+        if bytes is None:
+            return Err(SyntaxError(at))
+        return Ok(Token(Blob(bytes.value.own()), at, held.value.end))
+    if isNameStart(c):
+        end = nameEnd(s, at + 1)
+        return Ok(Token(Bare(s[at:end].own()), at, end))
+    if strconv.isDigit(c) or c == '.' and strconv.isDigit(next):
+        end = numberEnd(s, at)
+        if end <= at or isNamePart(byteAt(s, end)):
+            return Err(SyntaxError(at))
+        return Ok(Token(Number(s[at:end].own()), at, end))
+    if c == '?':
+        end = digitsEnd(s, at + 1)
+        return Ok(Token(Parameter(s[at:end].own()), at, end))
+    if (c == ':' or c == '@' or c == '$') and isNamePart(next):
+        end = nameEnd(s, at + 1)
+        return Ok(Token(Parameter(s[at:end].own()), at, end))
+    if isPair(c, next) and at + 1 < len(s):
+        return Ok(Token(Sign(s[at:at + 2].own()), at, at + 2))
+    if isAlone(c):
+        return Ok(Token(Sign([c]), at, at + 1))
+    return Err(SyntaxError(at))
+
+impl quoted(s: Bytes, at: int, quote: int, done: Bytes) -> Option[Held]:
+    mut out = done.clone()
+    mut i = at
+    while 0 <= i and i < len(s):
+        invariant quoted(s, at, quote, done) == quoted(s, i, quote, out)
+        decreases len(s) - i
+        if s[i] != quote:
+            proof:
+                before = out
+                assert quoted(s, i, quote, before) == quoted(s, i + 1, quote, before + [s[i]])
+            out.push(s[i])
+            proof:
+                assert out == before + [s[i]]
+                assert quoted(s, at, quote, done) == quoted(s, i + 1, quote, out)
+            i += 1
+        elif byteAt(s, i + 1) == quote and i + 1 < len(s):
+            proof:
+                before = out
+                assert quoted(s, i, quote, before) == quoted(s, i + 2, quote, before + [quote])
+            out.push(quote)
+            proof:
+                assert out == before + [quote]
+                assert quoted(s, at, quote, done) == quoted(s, i + 2, quote, out)
+            i += 2
+        else:
+            assert quoted(s, i, quote, out) == Some(Held(out, i + 1))
+            assert quoted(s, at, quote, done) == Some(Held(out, i + 1))
+            return Some(Held(out, i + 1))
+    assert quoted(s, i, quote, out) is None
+    assert quoted(s, at, quote, done) is None
+    return None
+
+impl bracketed(s: Bytes, at: int, done: Bytes) -> Option[Held]:
+    mut out = done.clone()
+    mut i = at
+    while 0 <= i and i < len(s):
+        invariant bracketed(s, at, done) == bracketed(s, i, out)
+        decreases len(s) - i
+        if s[i] == ']':
+            assert bracketed(s, i, out) == Some(Held(out, i + 1))
+            assert bracketed(s, at, done) == Some(Held(out, i + 1))
+            return Some(Held(out, i + 1))
+        proof:
+            before = out
+            assert bracketed(s, i, before) == bracketed(s, i + 1, before + [s[i]])
+        out.push(s[i])
+        proof:
+            assert out == before + [s[i]]
+            assert bracketed(s, at, done) == bracketed(s, i + 1, out)
+        i += 1
+    assert bracketed(s, i, out) is None
+    assert bracketed(s, at, done) is None
+    return None
+
+impl nameEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while 0 <= i and i < len(s) and isNamePart(s[i]):
+        invariant nameEnd(s, at) == nameEnd(s, i)
+        decreases len(s) - i
+        assert nameEnd(s, i) == nameEnd(s, i + 1)
+        i += 1
+    assert nameEnd(s, i) == i
+    assert nameEnd(s, at) == i
+    return i
+
+impl numberEnd(s: Bytes, at: int) -> int:
+    if s[at] == '0'
+            and (byteAt(s, at + 1) == 'x' or byteAt(s, at + 1) == 'X')
+            and isHexDigit(byteAt(s, at + 2)):
+        return hexEnd(s, at + 2)
+    whole = digitsEnd(s, at)
+    proof:
+        assert whole == digitsEnd(s, at)
+    part = digitsEnd(s, whole + 1) if byteAt(s, whole) == '.' else whole
+    proof:
+        assert part == (digitsEnd(s, whole + 1) if byteAt(s, whole) == '.' else whole)
+        assert part
+            == (
+                digitsEnd(s, digitsEnd(s, at) + 1)
+                    if byteAt(s, digitsEnd(s, at)) == '.'
+                    else digitsEnd(s, at)
+            )
+    if byteAt(s, part) != 'e' and byteAt(s, part) != 'E':
+        return part
+    sign = part + (2 if byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-' else 1)
+    proof:
+        assert sign == part + (2 if byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-' else 1)
+        assert sign
+            == (
+                digitsEnd(s, digitsEnd(s, at) + 1)
+                    if byteAt(s, digitsEnd(s, at)) == '.'
+                    else digitsEnd(s, at)
+            )
+                + (
+                    2
+                        if byteAt(
+                                s,
+                                (
+                                    digitsEnd(s, digitsEnd(s, at) + 1)
+                                        if byteAt(s, digitsEnd(s, at)) == '.'
+                                        else digitsEnd(s, at)
+                                )
+                                    + 1
+                            )
+                                == '+'
+                            or byteAt(
+                                s,
+                                (
+                                    digitsEnd(s, digitsEnd(s, at) + 1)
+                                        if byteAt(s, digitsEnd(s, at)) == '.'
+                                        else digitsEnd(s, at)
+                                )
+                                    + 1
+                            )
+                                == '-'
+                        else 1
+                )
+    if strconv.isDigit(byteAt(s, sign)):
+        return digitsEnd(s, sign)
+    return part
+
+impl hexEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while 0 <= i and i < len(s) and isHexDigit(s[i]):
+        invariant hexEnd(s, at) == hexEnd(s, i)
+        decreases len(s) - i
+        assert hexEnd(s, i) == hexEnd(s, i + 1)
+        i += 1
+    assert hexEnd(s, i) == i
+    assert hexEnd(s, at) == i
+    return i
+
+impl digitsEnd(s: Bytes, at: int) -> int:
+    mut i = at
+    while 0 <= i and i < len(s) and strconv.isDigit(s[i]):
+        invariant digitsEnd(s, at) == digitsEnd(s, i)
+        decreases len(s) - i
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        i += 1
+    assert digitsEnd(s, i) == i
+    assert digitsEnd(s, at) == i
+    return i
