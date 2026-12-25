@@ -1,0 +1,258 @@
+# The pages of a database file and the trees that they form. A tree holds the
+# rows of a table in the order of their numbers, or the keys of an index in
+# theirs. Any file can be read, however damaged: what makes no sense gives
+# Damaged, and no page is read twice for one answer, so every answer ends.
+
+use std.encoding.binary
+use varint
+
+const magic = "SQLite format 3\0"
+
+# The first byte of a page in a tree.
+const innerKeys = 2
+const innerRows = 5
+const leafKeys = 10
+const leafRows = 13
+
+# Pages are counted from 1. Damaged tells the page that makes no sense, or 0 for
+# the file as a whole. NotDatabase is a file of another kind, and Unsupported one
+# that a later version of the format wrote.
+type Problem = NotDatabase | Unsupported | Damaged(page: int)
+
+# A file in memory. The last bytes of each page may be reserved for others, so
+# that only the first usable ones hold data.
+type File(data: Bytes, size: int, usable: int):
+    invariant isSound(self)
+
+# A row of a table, with its number and the record of its values, or a key of an
+# index, whose number is 0.
+type Row(id: int, record: Bytes)
+
+# What is still to be read of a tree: a page with all that is below it, or a row
+# that was found already.
+type Step = Visit(page: int) | Give(row: Row)
+
+# Content that did not fit in its page, and how many pages may still be read.
+type Rest(data: Bytes, left: int)
+
+# What the cells of a page give: the steps, the next one last, how many pages may
+# still be read, and how many bytes of the page no cell has used.
+type Steps(todo: List[Step], left: int, room: int)
+
+fn isSound(f: File) -> bool:
+    return 512 <= f.size <= 65536 and 480 <= f.usable <= f.size and len(f.data) % f.size == 0
+
+# What a list of numbers has to be to stand for bytes, which a proof does not
+# know of its own accord.
+fn isBytes(s: Bytes) -> bool:
+    return all(0 <= b < 256 for b in s)
+
+fn pages(f: File) -> int:
+    require isSound(f)
+    return len(f.data) // f.size
+
+# The sizes that a page may have.
+fn isSize(n: int) -> bool:
+    return n == 512
+        or n == 1024
+        or n == 2048
+        or n == 4096
+        or n == 8192
+        or n == 16384
+        or n == 32768
+        or n == 65536
+
+# What the first page says of the file. An empty file is a database without
+# tables, and so has no page.
+fn open(data: Bytes) -> r: Result[File, Problem]:
+    require isBytes(data)
+    ensure r is Err or isSound(r.value)
+    if len(data) == 0:
+        return Ok(File("", 4096, 4096))
+    if len(data) < 100 or data[:16] != magic:
+        return Err(NotDatabase)
+    said = binary.big16(data, 16)
+    size_ = 65536 if said == 1 else said
+    if not isSize(size_)
+            or size_ - data[20] < 480
+            or data[21] != 64
+            or data[22] != 32
+            or data[23] != 32:
+        return Err(NotDatabase)
+    # Text in UTF-16 is still to come.
+    if data[19] > 2 or binary.big32(data, 56) > 1:
+        return Err(Unsupported)
+    if len(data) % size_ != 0:
+        return Err(Damaged(0))
+    return Ok(File(data, size_, size_ - data[20]))
+
+# Where page n begins in the file, and where the part begins that tells of its
+# tree. The first page has the header of the file before that.
+fn start(f: File, n: int) -> int:
+    return (n - 1) * f.size
+
+fn head(f: File, n: int) -> int:
+    return start(f, n) + (100 if n == 1 else 0)
+
+fn isPage(f: File, n: int) -> bool:
+    require isSound(f)
+    return 1 <= n <= pages(f)
+
+fn kind(f: File, n: int) -> int:
+    require isSound(f) and isPage(f, n)
+    return f.data[head(f, n)]
+
+# How many cells a page has. Each holds a row, a key, or the way to a page below.
+fn count(f: File, n: int) -> int:
+    require isSound(f) and isPage(f, n)
+    return binary.big16(f.data, head(f, n) + 3)
+
+fn isInner(kind: int) -> bool:
+    return kind == innerKeys or kind == innerRows
+
+fn cellsAt(f: File, n: int) -> int:
+    require isSound(f) and isPage(f, n)
+    return head(f, n) + (12 if isInner(kind(f, n)) else 8)
+
+# Whether the list of cells lies in the page.
+fn hasCells(f: File, n: int) -> bool:
+    require isSound(f) and isPage(f, n)
+    return cellsAt(f, n) + 2 * count(f, n) <= start(f, n) + f.usable
+
+# Where cell i of a page begins, or None if that is outside of the part for
+# cells. A cell has at least 4 bytes.
+fn cell(f: File, n: int, i: int) -> Option[int]:
+    require isSound(f) and isPage(f, n) and 0 <= i < count(f, n) and hasCells(f, n)
+    at = start(f, n) + binary.big16(f.data, cellsAt(f, n) + 2 * i)
+    return Some(at)
+        if cellsAt(f, n) + 2 * count(f, n) <= at and at + 4 <= start(f, n) + f.usable
+        else None
+
+# How many bytes of a record of so many stand in the cell itself.
+fn inCell(f: File, isRow: bool, length: int) -> int:
+    require isSound(f) and 0 <= length
+    most = f.usable - 35 if isRow else (f.usable - 12) * 64 // 255 - 23
+    least = (f.usable - 12) * 32 // 255 - 23
+    fits = least + (length - least) % (f.usable - 4)
+    if length <= most:
+        return length
+    return fits if fits <= most else least
+
+# The need bytes that begin in page n and go on in the pages that each names in
+# its first 4 bytes.
+fn overflow(f: File, n: int, need: int, left: int) -> r: Result[Rest, Problem]:
+    decreases left
+    ensure r is Err or len(r.value.data) == need and r.value.left <= left
+    require isSound(f) and 0 <= need
+    if need <= 0:
+        return Ok(Rest("", left)) if need == 0 else Err(Damaged(n))
+    if left <= 0 or not isPage(f, n):
+        return Err(Damaged(n))
+    at = start(f, n) + 4
+    if need <= f.usable - 4:
+        return Ok(Rest(f.data[at:at + need], left - 1))
+    match overflow(f, binary.big32(f.data, start(f, n)), need - (f.usable - 4), left - 1):
+        case Err(why):
+            return Err(why)
+        case Ok(rest):
+            return Ok(Rest(f.data[at:at + f.usable - 4] + rest.data, rest.left))
+
+# The record of so many bytes that begins at a place in page n.
+fn record(f: File, n: int, at: int, isRow: bool, length: int, left: int) -> Result[Rest, Problem]:
+    require isSound(f) and isPage(f, n) and start(f, n) <= at
+    if length < 0:
+        return Err(Damaged(n))
+    here = inCell(f, isRow, length)
+    end = at + here + (4 if here < length else 0)
+    if end > start(f, n) + f.usable:
+        return Err(Damaged(n))
+    if here == length:
+        return Ok(Rest(f.data[at:at + length], left))
+    match overflow(f, binary.big32(f.data, at + here), length - here, left):
+        case Err(why):
+            return Err(why)
+        case Ok(rest):
+            return Ok(Rest(f.data[at:at + here] + rest.data, rest.left))
+
+# The rows that the steps lead to, when so many pages may still be read.
+fn after(f: File, todo: List[Step], ofRows: bool, left: int) -> Result[List[Row], Problem]:
+    decreases left, len(todo)
+    require isSound(f)
+    if len(todo) == 0:
+        return Ok([])
+    rest = todo[:len(todo) - 1]
+    match todo[len(todo) - 1]:
+        case Give(row):
+            match after(f, rest, ofRows, left):
+                case Err(why):
+                    return Err(why)
+                case Ok(rows):
+                    return Ok([row] + rows)
+        case Visit(n):
+            if left <= 0 or not isPage(f, n):
+                return Err(Damaged(n))
+            if not belongs(kind(f, n), ofRows) or not hasCells(f, n):
+                return Err(Damaged(n))
+            match steps(f, n, 0, left - 1):
+                case Err(why):
+                    return Err(why)
+                case Ok(more):
+                    if more.left >= left:
+                        return Err(Damaged(n))
+                    return after(f, rest + more.todo, ofRows, more.left)
+
+# Whether a page can belong to a tree of rows, or to one of keys.
+private fn belongs(kind: int, ofRows: bool) -> bool:
+    return kind == innerRows or kind == leafRows
+        if ofRows
+        else kind == innerKeys or kind == leafKeys
+
+# The steps of a page from cell i on. The cells of a page that is not damaged do
+# not overlap, so together they use no more bytes than it has.
+private fn steps(f: File, n: int, i: int, left: int) -> Result[Steps, Problem]:
+    decreases count(f, n) - i
+    require isSound(f) and isPage(f, n) and hasCells(f, n) and 0 <= i <= count(f, n)
+    if i >= count(f, n):
+        last = [Visit(binary.big32(f.data, head(f, n) + 8))] if isInner(kind(f, n)) else []
+        return Ok(Steps(last, left, f.usable))
+    match steps(f, n, i + 1, left):
+        case Err(why):
+            return Err(why)
+        case Ok(more):
+            at = cell(f, n, i)
+            return Err(Damaged(n)) if at is None else withCell(f, n, at.value, more)
+
+# Adds the steps of a cell that begins at a place to those of the cells behind it.
+private fn withCell(f: File, n: int, at: int, more: Steps) -> Result[Steps, Problem]:
+    require isSound(f) and isPage(f, n) and start(f, n) <= at and at + 4 <= start(f, n) + f.usable
+    below = [Visit(binary.big32(f.data, at))] if isInner(kind(f, n)) else []
+    if kind(f, n) == innerRows:
+        return Ok(Steps(more.todo + below, more.left, more.room))
+    length = varint.read(f.data, at + (4 if isInner(kind(f, n)) else 0))
+    if length is None:
+        return Err(Damaged(n))
+    isRow = kind(f, n) == leafRows
+    id = varint.read(f.data, length.value.end) if isRow else Some(varint.Found(0, length.value.end))
+    if id is None or length.value.x < 0:
+        return Err(Damaged(n))
+    room = more.room - (id.value.end - at) - inCell(f, isRow, length.value.x)
+    if room < 0:
+        return Err(Damaged(n))
+    match record(f, n, id.value.end, isRow, length.value.x, more.left):
+        case Err(why):
+            return Err(why)
+        case Ok(rest):
+            return Ok(
+                Steps(more.todo + [Give(Row(id.value.x, rest.data))] + below, rest.left, room)
+            )
+
+# All rows of the table, or keys of the index, whose tree begins in page root, in
+# the order of the tree.
+fn rows(f: File, root: int, ofRows: bool) -> Result[List[Row], Problem]:
+    require isSound(f)
+    return after(f, [Visit(root)], ofRows, pages(f))
+
+# However a file is damaged, what is read of a tree is no longer than the file.
+law noLonger(f: File, root: int, ofRows: bool):
+    require isSound(f) and isBytes(f.data) and rows(f, root, ofRows) is Ok
+    ensure sum(len(r.record) for r in rows(f, root, ofRows).value) <= len(f.data)
