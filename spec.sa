@@ -1,0 +1,73 @@
+# hako reads databases in the format of SQLite.
+#
+#   hako FILE    prints the commands that made the tables, indexes, views and
+#                triggers of a database
+
+use schema
+use std.errors
+use std.os
+use std.strconv
+use tree
+
+type State = Fresh | Reading(path: Bytes) | Ending(code: int)
+
+fn problemText(p: tree.Problem) -> Bytes:
+    match p:
+        case NotDatabase:
+            return "it is no database"
+        case Unsupported:
+            return "it is of a kind that hako cannot read yet"
+        case Damaged(page):
+            return "it is damaged" + ("" if page == 0 else " in page " + strconv.intText(page))
+
+# The commands for the first n objects.
+fn commands(objects: List[schema.Object], n: int) -> Bytes:
+    decreases n
+    require n <= len(objects)
+    if n <= 0:
+        return ""
+    sql = objects[n - 1].sql
+    return commands(objects, n - 1) + ("" if sql == "" else sql + ";\n")
+
+# What to print for a file with this content.
+fn listing(data: Bytes) -> Result[Bytes, tree.Problem]:
+    require tree.isBytes(data)
+    match tree.open(data):
+        case Err(why):
+            return Err(why)
+        case Ok(f):
+            match schema.objects(f):
+                case Err(why):
+                    return Err(why)
+                case Ok(objects):
+                    return Ok(commands(objects, len(objects)))
+
+fn start() -> State:
+    return Fresh
+
+fn step(s: State, e: os.Event) -> os.Next[State]:
+    match s:
+        case Fresh:
+            if e is Begin and len(e.args) == 1:
+                return os.Next(Reading(e.args[0]), os.Read(e.args[0]))
+            return os.Next(Ending(2), os.Warn("usage: hako FILE\n"))
+        case Reading(path):
+            match e:
+                case Got(data):
+                    found = listing(data) if tree.isBytes(data) else Err(tree.NotDatabase)
+                    if found is Err:
+                        return os.Next(
+                            Ending(1),
+                            os.Warn("hako: " + path + ": " + problemText(found.why) + "\n")
+                        )
+                    return os.Next(Ending(0), os.Print(found.value))
+                case Failed(why):
+                    return os.Next(
+                        Ending(1), os.Warn("hako: " + path + ": " + errors.text(why) + "\n")
+                    )
+                case _:
+                    return os.Next(Ending(1), os.Warn("hako: " + path + ": cannot be read\n"))
+        case Ending(code):
+            return os.Next(s, os.Done(code))
+
+program hako = os.Program(start, step)

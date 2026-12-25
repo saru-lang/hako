@@ -1,0 +1,68 @@
+# The values of a row or of a key in an index, and the bytes that hold them: a
+# header with the kind of each value, and then the values without a gap.
+
+use std.encoding.binary
+use varint
+
+# Text is as the file has it, in the encoding of the database.
+type Value = Null
+    | Integer(value: int)
+    | Real(value: float)
+    | Text(value: Bytes)
+    | Blob(value: Bytes)
+
+# Whether a file may have this kind of value. Nobody uses 10 and 11.
+fn isKind(kind: int) -> bool:
+    return 0 <= kind and kind != 10 and kind != 11
+
+# How many bytes a value of a kind has.
+fn width(kind: int) -> n: int:
+    ensure 0 <= n
+    require isKind(kind)
+    if kind >= 12:
+        return (kind - 12) // 2
+    if 1 <= kind <= 4:
+        return kind
+    if kind == 5:
+        return 6
+    return 8 if kind == 6 or kind == 7 else 0
+
+# The value of a kind whose bytes begin at a place.
+fn valueAt(s: Bytes, at: int, kind: int) -> Value:
+    require isKind(kind) and 0 <= at and at + width(kind) <= len(s)
+    if kind == 0:
+        return Null
+    if kind <= 6:
+        return Integer(whole(s, at, width(kind)))
+    if kind == 7:
+        return Real(float.ofBits(binary.big(s, at, 8)))
+    if kind <= 9:
+        return Integer(kind - 8)
+    held = s[at:at + width(kind)]
+    return Blob(held) if kind % 2 == 0 else Text(held)
+
+# The whole number with a sign that n bytes from at on give.
+private fn whole(s: Bytes, at: int, n: int) -> int:
+    require 0 <= at and 1 <= n <= 8 and at + n <= len(s)
+    return binary.big(s, at, n) - (1 << 8 * n if s[at] >= 128 else 0)
+
+# The values that a record holds, or None if it is damaged. It may have more
+# bytes than its values need.
+fn read(s: Bytes) -> Option[List[Value]]:
+    head = varint.read(s, 0)
+    if head is None or head.value.x < head.value.end or head.value.x > len(s):
+        return None
+    return values(s, head.value.end, head.value.x, head.value.x)
+
+# The values whose kinds stand from at up to end, and whose bytes begin at body.
+private fn values(s: Bytes, at: int, end: int, body: int) -> Option[List[Value]]:
+    decreases end - at
+    if at >= end:
+        return Some([]) if at == end else None
+    kind = varint.read(s, at)
+    if kind is None or not isKind(kind.value.x) or body + width(kind.value.x) > len(s):
+        return None
+    rest = values(s, kind.value.end, end, body + width(kind.value.x))
+    if rest is None:
+        return None
+    return Some([valueAt(s, body, kind.value.x)] + rest.value)

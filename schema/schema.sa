@@ -1,0 +1,54 @@
+impl object(r: tree.Row) -> Option[Object]:
+    v = try record.read(r.record)
+    if len(v) < 5:
+        return None
+    kind = try text(v[0])
+    name = try text(v[1])
+    table = try text(v[2])
+    root = try number(v[3])
+    sql = try text(v[4])
+    return Some(Object(kind, name, table, root, sql))
+
+impl text(v: record.Value) -> Option[Bytes]:
+    match v:
+        case Null:
+            return Some("")
+        case Text(value):
+            return Some(value.own())
+        case _:
+            return None
+
+impl number(v: record.Value) -> Option[int]:
+    match v:
+        case Null:
+            return Some(0)
+        case Integer(value):
+            return Some(value)
+        case _:
+            return None
+
+impl first(rows: List[tree.Row], n: int) -> Result[List[Object], tree.Problem]:
+    mut out: List[Object] = []
+    for i in range(n):
+        invariant first(rows, i) is Ok and out == first(rows, i).value
+        it = object(rows[i])
+        assert it == object(rows[i])
+        match take it:
+            case None:
+                assert first(rows, i + 1) == Err(tree.Damaged(1))
+                proof:
+                    firstErr(rows, i + 1, n)
+                return Err(tree.Damaged(1))
+            case Some(obj):
+                assert first(rows, i + 1) == Ok(first(rows, i).value + [obj])
+                out.push(obj)
+    return Ok(out)
+
+proof firstErr(rows: List[tree.Row], from: int, to: int):
+    require 0 <= from and from <= to and to <= len(rows)
+    require first(rows, from) is Err
+    ensure first(rows, to) is Err and first(rows, to).why == first(rows, from).why
+    decreases to - from
+    if from < to:
+        assert first(rows, from + 1) == Err(first(rows, from).why)
+        firstErr(rows, from + 1, to)

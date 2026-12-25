@@ -1,0 +1,66 @@
+# What a database holds: its tables, indexes, views and triggers. The table whose
+# tree begins in page 1 lists them.
+
+use record
+use tree
+
+# kind is "table", "index", "view" or "trigger", and table the table that it
+# belongs to. root is the first page of its tree, or 0 if it has none. sql is the
+# command that made it, or "" for an index that a table brought along.
+type Object(kind: Bytes, name: Bytes, table: Bytes, root: int, sql: Bytes)
+
+# The object that a row of that table tells of, or None if it makes no sense.
+fn object(r: tree.Row) -> Option[Object]:
+    values = record.read(r.record)
+    if values is None or len(values.value) < 5:
+        return None
+    v = values.value
+    kind = text(v[0])
+    name = text(v[1])
+    table = text(v[2])
+    root = number(v[3])
+    sql = text(v[4])
+    if kind is None or name is None or table is None or root is None or sql is None:
+        return None
+    return Some(Object(kind.value, name.value, table.value, root.value, sql.value))
+
+private fn text(v: record.Value) -> Option[Bytes]:
+    match v:
+        case Null:
+            return Some("")
+        case Text(value):
+            return Some(value)
+        case _:
+            return None
+
+private fn number(v: record.Value) -> Option[int]:
+    match v:
+        case Null:
+            return Some(0)
+        case Integer(value):
+            return Some(value)
+        case _:
+            return None
+
+# All that a database holds, in the order in which it is listed.
+fn objects(f: tree.File) -> Result[List[Object], tree.Problem]:
+    require tree.isSound(f)
+    if tree.pages(f) == 0:
+        return Ok([])
+    match tree.rows(f, 1, true):
+        case Err(why):
+            return Err(why)
+        case Ok(rows):
+            return first(rows, len(rows))
+
+private fn first(rows: List[tree.Row], n: int) -> Result[List[Object], tree.Problem]:
+    decreases n
+    require n <= len(rows)
+    if n <= 0:
+        return Ok([])
+    match first(rows, n - 1):
+        case Err(why):
+            return Err(why)
+        case Ok(before):
+            it = object(rows[n - 1])
+            return Err(tree.Damaged(1)) if it is None else Ok(before + [it.value])
