@@ -1,5 +1,6 @@
 use std.math.big
 use std.math.bits
+use std.strconv
 
 proof halvingsIsBits(n: int, width: int):
     require n > 0 and width >= 0 and n < 1 << width and 1 << width <= 2 * n
@@ -332,3 +333,98 @@ proof twoStrict(m: int, n: int):
     assert bits.two(m) * 2 <= bits.two(m) * bits.two(n - m)
     assert bits.two(m) < bits.two(m) * 2
     assert bits.two(n) == bits.two(m) * bits.two(n - m)
+
+proof tenGrows(m: int, n: int):
+    require 0 <= m and m <= n
+    ensure ten(m) <= ten(n)
+    decreases n - m
+    if m < n:
+        tenGrows(m, n - 1)
+        tenNext(n - 1)
+        assert ten(n - 1) >= 1
+        assert ten(n) == 10 * ten(n - 1)
+        assert ten(n - 1) <= ten(n)
+
+proof tenCubed(n: int):
+    require 1 <= n
+    ensure ten(3 * n) < bits.two(10 * n)
+    decreases n
+    if n == 1:
+        assert ten(3) == 1000
+        assert bits.two(10) == 1024
+    else:
+        tenCubed(n - 1)
+        assert 3 * (n - 1) + 3 == 3 * n
+        tenAdds(3 * (n - 1), 3)
+        assert ten(3 * n) == ten(3 * (n - 1)) * ten(3)
+        assert ten(3) == 1000
+        assert 10 * (n - 1) + 10 == 10 * n
+        bits.twoAdds(10 * (n - 1), 10)
+        assert bits.two(10 * n) == bits.two(10 * (n - 1)) * bits.two(10)
+        assert bits.two(10) == 1024
+        positiveMul(ten(3 * (n - 1)), bits.two(10 * (n - 1)), 1000)
+        positiveMul(1000, 1024, bits.two(10 * (n - 1)))
+        assert 1000 * bits.two(10 * (n - 1)) == bits.two(10 * (n - 1)) * 1000
+        assert 1024 * bits.two(10 * (n - 1)) == bits.two(10 * (n - 1)) * 1024
+        assert ten(3 * (n - 1)) * 1000 < bits.two(10 * (n - 1)) * 1000
+        assert bits.two(10 * (n - 1)) * 1000 < bits.two(10 * (n - 1)) * 1024
+        assert ten(3 * n) == ten(3 * (n - 1)) * 1000
+        assert bits.two(10 * n) == bits.two(10 * (n - 1)) * 1024
+        assert ten(3 * n) < bits.two(10 * n)
+
+proof tenFits(n: int):
+    require 0 <= n and n <= 800
+    ensure 24 * ten(n) < bits.two(3000)
+    tenGrows(n, 800)
+    assert ten(n) <= ten(800)
+    tenAdds(798, 2)
+    assert ten(800) == ten(798) * ten(2)
+    assert ten(2) == 100
+    tenCubed(266)
+    assert 3 * 266 == 798
+    assert 10 * 266 == 2660
+    assert ten(798) < bits.two(2660)
+    positiveMul(ten(798), bits.two(2660), 100)
+    assert ten(798) * 100 < bits.two(2660) * 100
+    assert bits.two(2660) * 100 < bits.two(2660) * 128
+    assert 128 == bits.two(7)
+    bits.twoAdds(2660, 7)
+    assert bits.two(2667) == bits.two(2660) * bits.two(7)
+    assert ten(800) < bits.two(2667)
+    assert 24 * ten(n) <= 24 * ten(800)
+    positiveMul(24, 32, ten(800))
+    positiveMul(ten(800), bits.two(2667), 32)
+    assert 32 * bits.two(2667) == bits.two(2667) * 32
+    bits.twoAdds(2667, 5)
+    assert bits.two(2672) == bits.two(2667) * 32
+    twoStrict(2672, 3000)
+    assert bits.two(2672) < bits.two(3000)
+    assert 24 * ten(n) < bits.two(3000)
+
+proof numberFirstWithin(s: Bytes, n: int):
+    require 0 <= n and n <= len(s) and all(0 <= b < 256 for b in s)
+    ensure -24 * ten(n) + 23 <= strconv.numberFirst(s, n)
+    ensure strconv.numberFirst(s, n) <= 24 * ten(n) - 23
+    decreases n
+    if n == 0:
+        assert strconv.numberFirst(s, 0) == 0
+        assert ten(0) == 1
+    else:
+        numberFirstWithin(s, n - 1)
+        x = strconv.numberFirst(s, n - 1)
+        d = s[n - 1] - '0'
+        assert 0 <= s[n - 1] and s[n - 1] < 256
+        assert strconv.numberFirst(s, n) == x * 10 + d
+        tenNext(n - 1)
+        assert ten(n) == 10 * ten(n - 1)
+        assert -24 * ten(n) + 23 <= x * 10 + d
+        assert x * 10 + d <= 24 * ten(n) - 23
+
+proof numberFirstFits(s: Bytes, n: int):
+    require 0 <= n and n <= len(s) and n <= 800 and all(0 <= b < 256 for b in s)
+    ensure -bits.two(3000) < strconv.numberFirst(s, n)
+    ensure strconv.numberFirst(s, n) < bits.two(3000)
+    numberFirstWithin(s, n)
+    tenFits(n)
+    assert -bits.two(3000) < strconv.numberFirst(s, n)
+    assert strconv.numberFirst(s, n) < bits.two(3000)
