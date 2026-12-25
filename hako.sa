@@ -1,0 +1,475 @@
+use std.errors
+use std.os
+use std.strconv
+
+type Hako = State
+
+struct Hako implements hako:
+    state: State
+
+    self = self.state
+
+    fn start() -> Hako:
+        return Hako(Fresh)
+
+    fn step(mut self, take e: os.Event) -> os.Ask:
+        was = self.state.replace(Fresh)
+        next = step(was, e)
+        match take next:
+            case Next(state, ask):
+                self.state = state
+                return ask
+
+impl mistake(text: Bytes) -> Bytes:
+    match sql.read(text):
+        case Ok(all_):
+            return ""
+        case Err(why):
+            at = strconv.intText(why.at)
+            mut out = "syntax error at ".own()
+            proof:
+                assert out == "syntax error at "
+            out.append(at)
+            proof:
+                assert out == "syntax error at " + at
+            out.append("\n")
+            proof:
+                assert out == "syntax error at " + at + "\n"
+            return out
+
+impl answers(text: Bytes) -> Bytes:
+    match sql.read(text):
+        case Ok(commands):
+            return answersFrom(commands, 0)
+        case Err(why):
+            at = strconv.intText(why.at)
+            mut out = "syntax error at ".own()
+            proof:
+                assert out == "syntax error at "
+            out.append(at)
+            proof:
+                assert out == "syntax error at " + at
+            out.append("\n")
+            proof:
+                assert out == "syntax error at " + at + "\n"
+            return out
+
+impl answersFrom(commands: List[sql.Command], i: int) -> Bytes:
+    if i < 0 or i >= len(commands):
+        return ""
+    mut out: Bytes = []
+    mut at = i
+    while at < len(commands):
+        invariant i <= at and at <= len(commands)
+        invariant answersFrom(commands, i) == out + answersFrom(commands, at)
+        decreases len(commands) - at
+        found = answer(tree.File("", 4096, 4096), commands[at])
+        proof:
+            before = out
+            assert answersFrom(commands, at)
+                == ("error\n" if found is Err else found.value) + answersFrom(commands, at + 1)
+        match found:
+            case Err(_):
+                out.append("error\n")
+            case Ok(here):
+                out.append(here)
+        proof:
+            assert out == before + ("error\n" if found is Err else found.value)
+            assert out + answersFrom(commands, at + 1) == answersFrom(commands, i)
+        at += 1
+    proof:
+        assert answersFrom(commands, at) == ""
+        assert out == answersFrom(commands, i)
+    return out
+
+impl shown(rows: List[List[record.Value]], n: int) -> Bytes:
+    if n <= 0:
+        return ""
+    mut out: Bytes = []
+    mut i = 0
+    while i < n:
+        invariant 0 <= i and i <= n and n <= len(rows)
+        invariant out == shown(rows, i)
+        decreases n - i
+        piece = rowText(rows[i], len(rows[i]))
+        proof:
+            before = out
+            assert shown(rows, i + 1) == shown(rows, i) + rowText(rows[i], len(rows[i])) + "\n"
+        out.append(piece)
+        out.push('\n')
+        proof:
+            assert out == before + piece + "\n"
+            assert out == shown(rows, i + 1)
+        i += 1
+    proof:
+        assert out == shown(rows, n)
+    return out
+
+impl rowText(row: List[record.Value], n: int) -> Bytes:
+    if n <= 0:
+        return ""
+    mut out: Bytes = []
+    mut i = 0
+    while i < n:
+        invariant 0 <= i and i <= n and n <= len(row)
+        invariant out == rowText(row, i)
+        decreases n - i
+        t = value.textOf(row[i])
+        proof:
+            before = out
+            assert rowText(row, i + 1) == rowText(row, i) + ("|" if i + 1 > 1 else "") + t
+        if i > 0:
+            out.push('|')
+        out.append(t)
+        proof:
+            assert out == before + ("|" if i + 1 > 1 else "") + t
+            assert out == rowText(row, i + 1)
+        i += 1
+    proof:
+        assert out == rowText(row, n)
+    return out
+
+impl whyNot(p: query.Problem) -> Bytes:
+    match p:
+        case NoTable(name):
+            r = beside("no such table: ", name)
+            proof:
+                assert r == "no such table: " + name
+                assert whyNot(p) == r
+            return r
+        case BadTable(name, why):
+            r = beside("hako cannot read this yet: ", name)
+            proof:
+                assert r == "hako cannot read this yet: " + name
+                assert whyNot(p) == r
+            return r
+        case BadFile(why):
+            proof:
+                assert whyNot(p) == problemText(why)
+            return problemText(why)
+        case BadExpression(why):
+            proof:
+                assert whyNot(p) == whyNotBound(why)
+            return whyNotBound(why)
+        case NothingToShow:
+            proof:
+                assert whyNot(p) == "no tables specified"
+            return "no tables specified"
+        case NoPlace(at):
+            r = three("term ", strconv.intText(at), " of ORDER BY or GROUP BY is out of range")
+            proof:
+                assert r
+                    == "term " + strconv.intText(at) + " of ORDER BY or GROUP BY is out of range"
+                assert whyNot(p) == r
+            return r
+        case NoGroups:
+            proof:
+                assert whyNot(p) == "HAVING clause on a non-aggregate query"
+            return "HAVING clause on a non-aggregate query"
+        case NoCount:
+            proof:
+                assert whyNot(p) == "LIMIT and OFFSET need a whole number"
+            return "LIMIT and OFFSET need a whole number"
+        case Failed(why):
+            if why is Overflow:
+                proof:
+                    assert whyNot(p) == "integer overflow"
+                return "integer overflow"
+            proof:
+                assert whyNot(p) == "ESCAPE needs a single character"
+            return "ESCAPE needs a single character"
+        case NotYet:
+            proof:
+                assert whyNot(p) == "hako can only read from one table yet"
+            return "hako can only read from one table yet"
+
+fn beside(path: Bytes, end: Bytes) -> Bytes:
+    ensure result == path + end
+    mut out = path.clone()
+    out.append(end)
+    return out
+
+fn three(a: Bytes, b: Bytes, c: Bytes) -> Bytes:
+    ensure result == a + b + c
+    mut out = a.clone()
+    out.append(b)
+    out.append(c)
+    return out
+
+impl whyNotBound(p: eval.Problem) -> Bytes:
+    match p:
+        case NoColumn(table, name):
+            if table == "":
+                r = beside("no such column: ", name)
+                proof:
+                    assert r == "no such column: " + name
+                    assert whyNotBound(p)
+                        == "no such column: " + ("" if table == "" else table + ".") + name
+                return r
+            mid = beside(table, ".")
+            r = three("no such column: ", mid, name)
+            proof:
+                assert mid == table + "."
+                assert r == "no such column: " + mid + name
+                assert whyNotBound(p)
+                    == "no such column: " + ("" if table == "" else table + ".") + name
+            return r
+        case Ambiguous(name):
+            r = beside("ambiguous column name: ", name)
+            proof:
+                assert r == "ambiguous column name: " + name
+                assert whyNotBound(p) == r
+            return r
+        case NoFunction(name):
+            r = beside("no such function: ", name)
+            proof:
+                assert r == "no such function: " + name
+                assert whyNotBound(p) == r
+            return r
+        case WrongCount(name):
+            r = three("wrong number of arguments to function ", name, "()")
+            proof:
+                assert r == "wrong number of arguments to function " + name + "()"
+                assert whyNotBound(p) == r
+            return r
+        case NoCollation(name):
+            r = beside("no such collation sequence: ", name)
+            proof:
+                assert r == "no such collation sequence: " + name
+                assert whyNotBound(p) == r
+            return r
+        case HexTooLarge(digits):
+            r = beside("hex literal too big: ", digits)
+            proof:
+                assert r == "hex literal too big: " + digits
+                assert whyNotBound(p) == r
+            return r
+        case Misplaced(name):
+            r = beside("misuse of aggregate: ", name)
+            proof:
+                assert r == "misuse of aggregate: " + name
+                assert whyNotBound(p) == r
+            return r
+        case NotYet:
+            proof:
+                assert whyNotBound(p) == "hako cannot answer queries within expressions yet"
+            return "hako cannot answer queries within expressions yet"
+
+impl answered(data: Bytes, text: Bytes) -> Outcome:
+    match tree.open(data):
+        case Err(why):
+            proof:
+                assert answered(data, text) == Outcome("", problemText(why))
+            return Outcome("", problemText(why))
+        case Ok(f):
+            match sql.read(text):
+                case Ok(commands):
+                    proof:
+                        assert answered(data, text) == answeredFrom(f, commands, 0)
+                    return answeredFrom(f, commands, 0)
+                case Err(why):
+                    at = strconv.intText(why.at)
+                    mut out = "syntax error at ".own()
+                    proof:
+                        assert out == "syntax error at "
+                    out.append(at)
+                    proof:
+                        assert out == "syntax error at " + at
+                        assert answered(data, text)
+                            == Outcome("", "syntax error at " + strconv.intText(why.at))
+                    return Outcome("", out)
+
+impl answeredFrom(f: tree.File, commands: List[sql.Command], i: int) -> Outcome:
+    if i < 0 or i >= len(commands):
+        return Outcome("", "")
+    mut out: Bytes = []
+    mut at = i
+    while at < len(commands):
+        invariant i <= at and at <= len(commands)
+        invariant answeredFrom(f, commands, i)
+            == Outcome(
+                out + answeredFrom(f, commands, at).printed, answeredFrom(f, commands, at).problem
+            )
+        decreases len(commands) - at
+        match answer(f, commands[at]):
+            case Err(why):
+                proof:
+                    assert answeredFrom(f, commands, at) == Outcome("", why)
+                    assert answeredFrom(f, commands, i) == Outcome(out, why)
+                return Outcome(out, why)
+            case Ok(here):
+                proof:
+                    before = out
+                    rest = answeredFrom(f, commands, at + 1)
+                    assert answeredFrom(f, commands, at)
+                        == Outcome(here + rest.printed, rest.problem)
+                out.append(here)
+                proof:
+                    assert out == before + here
+                    assert out + answeredFrom(f, commands, at + 1).printed
+                        == before + (here + answeredFrom(f, commands, at + 1).printed)
+                    assert answeredFrom(f, commands, i)
+                        == Outcome(
+                            out + answeredFrom(f, commands, at + 1).printed,
+                            answeredFrom(f, commands, at + 1).problem
+                        )
+                at += 1
+    proof:
+        assert answeredFrom(f, commands, at) == Outcome("", "")
+        assert out + answeredFrom(f, commands, at).printed == out
+        assert answeredFrom(f, commands, i) == Outcome(out, "")
+    return Outcome(out, "")
+
+impl problemText(p: tree.Problem) -> Bytes:
+    match p:
+        case NotDatabase:
+            return "it is no database"
+        case Unsupported:
+            return "it is of a kind that hako cannot read yet"
+        case Damaged(page):
+            mut out = "it is damaged".own()
+            if page != 0:
+                out.append(" in page ")
+                out.append(strconv.intText(page))
+            return out
+
+impl commands(objects: List[schema.Object], n: int) -> Bytes:
+    mut out: Bytes = []
+    for i in range(n):
+        invariant out == commands(objects, i)
+        sql = objects[i].sql.clone()
+        if sql != "":
+            out.append(sql)
+            out.append(";\n")
+    return out
+
+impl listing(data: Bytes) -> Result[Bytes, tree.Problem]:
+    match tree.open(data):
+        case Err(why):
+            proof:
+                assert listing(data) == Err(why)
+            return Err(why)
+        case Ok(f):
+            match schema.objects(f):
+                case Err(why):
+                    proof:
+                        assert listing(data) == Err(why)
+                    return Err(why)
+                case Ok(objects):
+                    proof:
+                        assert listing(data) == Ok(commands(objects, len(objects)))
+                    return Ok(commands(objects, len(objects)))
+
+impl start() -> State:
+    return Fresh
+
+impl step(s: State, e: os.Event) -> os.Next[State]:
+    match s:
+        case Fresh:
+            if e is Begin and (len(e.args) == 1 or len(e.args) == 2):
+                path = e.args[0].own()
+                if len(e.args) == 2:
+                    return os.Next(Reading(path.clone(), true, e.args[1].own()), os.Read(path))
+                return os.Next(Reading(path.clone(), false, ""), os.Read(path))
+            return os.Next(Ending(2), os.Warn("usage: hako FILE [SQL]\n"))
+        case Reading(path, asked, text):
+            match e:
+                case Got(data):
+                    if not tree.isBytes(data):
+                        return failing(path, "it is no database")
+                    return os.Next(
+                        Asking(path.own(), asked, text.own(), data.own()),
+                        os.Read(beside(path, "-journal"))
+                    )
+                case Failed(why):
+                    return failing(path, errors.text(why))
+                case _:
+                    return failing(path, "cannot be read")
+        case Asking(path, asked, text, data):
+            match e:
+                case Got(journal):
+                    if isUnfinished(journal):
+                        return failing(
+                            path, three("a change was not finished, see ", path, "-journal")
+                        )
+                    return os.Next(
+                        Checking(path.own(), asked, text.own(), data.own()),
+                        os.Read(beside(path, "-wal"))
+                    )
+                case Failed(why):
+                    if why is NotFound:
+                        return os.Next(
+                            Checking(path.own(), asked, text.own(), data.own()),
+                            os.Read(beside(path, "-wal"))
+                        )
+                    return failing(beside(path, "-journal"), errors.text(why))
+                case _:
+                    return failing(beside(path, "-journal"), "cannot be read")
+        case Checking(path, asked, text, data):
+            match e:
+                case Got(log):
+                    if len(log) > 0:
+                        return failing(path, three("hako cannot read ", path, "-wal yet"))
+                    return printing(path, asked, text, data)
+                case Failed(why):
+                    if why is NotFound:
+                        return printing(path, asked, text, data)
+                    return failing(beside(path, "-wal"), errors.text(why))
+                case _:
+                    return failing(beside(path, "-wal"), "cannot be read")
+        case Warning(path, problem):
+            return failing(path, problem)
+        case Ending(code):
+            return os.Next(Ending(code), os.Done(code))
+
+impl failing(path: Bytes, problem: Bytes) -> os.Next[State]:
+    w = warnAbout(path, problem)
+    proof:
+        assert w == os.Warn("hako: " + path + ": " + problem + "\n")
+        assert os.Next(Ending(1), w)
+            == os.Next(Ending(1), os.Warn("hako: " + path + ": " + problem + "\n"))
+    return os.Next(Ending(1), w)
+
+fn warnAbout(path: Bytes, why: Bytes) -> os.Ask:
+    ensure result == os.Warn("hako: " + path + ": " + why + "\n")
+    mut out = "hako: ".own()
+    out.append(path)
+    out.append(": ")
+    out.append(why)
+    out.append("\n")
+    return os.Warn(out)
+
+impl printing(path: Bytes, asked: bool, text: Bytes, data: Bytes) -> os.Next[State]:
+    if not tree.isBytes(data):
+        return failing(path, "it is no database")
+    if not asked:
+        found = listing(data)
+        match take found:
+            case Err(why):
+                return failing(path, problemText(why))
+            case Ok(content):
+                proof:
+                    assert found == Ok(content)
+                return os.Next(Ending(0), os.Print(content))
+    proof:
+        allGiven = answered(data, text)
+    mut all_ = answered(data, text)
+    proof:
+        assert all_ == allGiven
+    if all_.problem == "":
+        proof:
+            assert allGiven.problem == ""
+        printed = all_.printed.replace("")
+        proof:
+            assert printed == allGiven.printed
+            assert printing(path, asked, text, data)
+                == os.Next(Ending(0), os.Print(allGiven.printed))
+        return os.Next(Ending(0), os.Print(printed))
+    printed = all_.printed.replace("")
+    problem = all_.problem.replace("")
+    proof:
+        assert printed == allGiven.printed
+        assert problem == allGiven.problem
+        assert printing(path, asked, text, data)
+            == os.Next(Warning(path, allGiven.problem), os.Print(allGiven.printed))
+    return os.Next(Warning(path.own(), problem), os.Print(printed))
