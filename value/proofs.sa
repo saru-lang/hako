@@ -1,6 +1,7 @@
 use real
 use record
 use std.math.bits
+use std.strconv
 use std.strings
 
 proof compareTurned(a: record.Value, b: record.Value, by: Collation):
@@ -799,3 +800,87 @@ proof worthNegativeFalls(x: float, y: float):
                 else (sy % 0x10000000000000 + 0x10000000000000)
                     * bits.two(sy // 0x10000000000000 - 1)
         )
+
+proof digitsEndAll(s: Bytes, i: int):
+    require 0 <= i and i <= len(s) and all(strconv.isDigit(c) for c in s[i:])
+    ensure digitsEnd(s, i) == len(s)
+    decreases len(s) - i
+    if i >= len(s):
+        assert digitsEnd(s, i) == i
+        assert i == len(s)
+    else:
+        assert strconv.isDigit(s[i])
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        assert all(strconv.isDigit(c) for c in s[i + 1:])
+        digitsEndAll(s, i + 1)
+
+proof digitsEndShift(s: Bytes, i: int, j: int):
+    require 0 <= i and i <= len(s) and 0 <= j and j <= len(s) - i
+    ensure digitsEnd(s[i:], j) == digitsEnd(s, i + j) - i
+    decreases len(s) - i - j
+    if j >= len(s) - i:
+        assert len(s[i:]) == len(s) - i
+        assert digitsEnd(s[i:], j) == j
+        assert digitsEnd(s, i + j) == i + j
+    elif not strconv.isDigit(s[i + j]):
+        assert s[i:][j] == s[i + j]
+        assert digitsEnd(s[i:], j) == j
+        assert digitsEnd(s, i + j) == i + j
+    else:
+        assert s[i:][j] == s[i + j]
+        assert digitsEnd(s[i:], j) == digitsEnd(s[i:], j + 1)
+        assert digitsEnd(s, i + j) == digitsEnd(s, i + j + 1)
+        digitsEndShift(s, i, j + 1)
+
+proof digitsEndSlice(s: Bytes, i: int):
+    require 0 <= i and i <= len(s)
+    ensure digitsEnd(s[i:], 0) == digitsEnd(s, i) - i
+    digitsEndShift(s, i, 0)
+
+proof digitsEndMeansAll(s: Bytes, i: int):
+    require 0 <= i and i <= len(s) and digitsEnd(s, i) == len(s)
+    ensure all(strconv.isDigit(c) for c in s[i:])
+    decreases len(s) - i
+    if i >= len(s):
+        assert s[i:] == ""
+    else:
+        assert strconv.isDigit(s[i])
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        assert digitsEnd(s, i + 1) == len(s)
+        digitsEndMeansAll(s, i + 1)
+        assert strconv.isDigit(s[i])
+        assert all(strconv.isDigit(c) for c in s[i:])
+
+proof wholeOfDigits(s: Bytes, from: int, digits: Bytes):
+    require 0 <= from and from <= len(s) and from == signEnd(s, 0)
+    require from < len(s) and digits == s[from:] and len(digits) > 0
+    require all(strconv.isDigit(c) for c in digits)
+    ensure wholeOf(s)
+        == Some(
+            -strconv.numberFirst(digits, len(digits))
+                if s[0] == '-'
+                else strconv.numberFirst(digits, len(digits))
+        )
+    assert s[from:] == digits
+    digitsEndAll(digits, 0)
+    assert digitsEnd(digits, 0) == len(digits)
+    assert strconv.number(digits) == strconv.numberFirst(digits, len(digits))
+    assert wholeOf(s)
+        == Some(
+            -strconv.number(digits) if s[0] == '-' else strconv.number(digits)
+        )
+
+proof powerAtBounded(s: Bytes, i: int):
+    ensure -0x1000000000000 <= powerAt(s, i) and powerAt(s, i) <= 0x1000000000000
+    if i < 0 or i >= len(s):
+        assert powerAt(s, i) == 0
+    else:
+        found = wholeOf(s[i + 1:])
+        if found is None:
+            assert powerAt(s, i) == 0
+        elif found.value > 0x1000000000000:
+            assert powerAt(s, i) == 0x1000000000000
+        elif found.value < -0x1000000000000:
+            assert powerAt(s, i) == -0x1000000000000
+        else:
+            assert powerAt(s, i) == found.value
