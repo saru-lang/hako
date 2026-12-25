@@ -1,0 +1,53 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash # it fails when any command of a pipe does
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: hako
+      - uses: actions/checkout@v7
+        with:
+          repository: saru-lang/saru
+          ref: main
+          path: saru
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27.x
+          check-latest: true
+          cache-dependency-path: saru/go.mod
+      - name: Take the proofs of earlier runs
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/saru/proofs/own
+          key: proofs ${{ hashFiles('saru/pkg/prover/*.go', 'saru/pkg/kernel/*.go', 'saru/pkg/verify/*.go', '!saru/pkg/*/*_test.go') }} ${{ hashFiles('saru/**', 'hako/**') }}
+          restore-keys: |
+            proofs ${{ hashFiles('saru/pkg/prover/*.go', 'saru/pkg/kernel/*.go', 'saru/pkg/verify/*.go', '!saru/pkg/*/*_test.go') }}
+      - name: Build saru
+        working-directory: saru
+        run: |
+          go build -o bin/saru ./cmd/saru
+          echo "$GITHUB_WORKSPACE/saru/bin" >> "$GITHUB_PATH"
+      - name: Check
+        working-directory: hako
+        run: |
+          saru fmt --check .
+          saru check .
+          sh tests/sqlite.sh
