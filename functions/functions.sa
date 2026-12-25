@@ -35,17 +35,13 @@ impl isKnown(called: Bytes) -> bool:
 impl call(
     name: Bytes, args: List[record.Value], by: value.Collation
 ) -> Result[record.Value, Problem]:
+    if flaw(name, len(args)) is Some:
+        return Err(flaw(name, len(args)).value)
     called = strings.toLower(name)
     proof:
         assert strings.toLower(name) == called
-    if not isKnown(called):
-        return Err(Unknown)
-    proof:
-        assert isKnown(strings.toLower(name))
-    if not takes(called, len(args)):
-        return Err(WrongCount)
-    proof:
-        assert takes(strings.toLower(name), len(args))
+        assert isKnown(called)
+        assert takes(called, len(args))
     if called == "abs":
         return size_(args[0])
     proof:

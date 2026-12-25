@@ -3,7 +3,385 @@ use record
 use sql
 use std.math.big
 use std.strings
+use totals
 use value
+
+impl bind(e: sql.Expr, scope: Scope) -> Result[Bound, Problem]:
+    decreases len(scope.aliases), size(e), 1, 0
+    match e:
+        case Null:
+            return Ok(plain(Given(record.Null)))
+        case Number(digits):
+            v = try number(digits)
+            proof:
+                assert number(digits) is Ok and v == number(digits).value
+            return Ok(plain(Given(v)))
+        case Text(s):
+            return Ok(plain(Given(record.Text(s.own()))))
+        case Blob(s):
+            return Ok(plain(Given(record.Blob(s.own()))))
+        case Parameter(_):
+            return Ok(plain(Given(record.Null)))
+        case Column(table, name):
+            at = find(scope.columns, table, name)
+            proof:
+                assert at == find(scope.columns, table, name)
+            if at is Ok:
+                proof:
+                    assert find(scope.columns, table, name) is Ok
+                    assert at.value == find(scope.columns, table, name).value
+                    assert 0 <= at.value and at.value < len(scope.columns)
+                return Ok(Bound(At(at.value), scope.columns[at.value].shape))
+            if table != "" or not (at.why is NoColumn):
+                return Err(at.why.clone())
+            i = aliasAt(scope.aliases, name, 0)
+            if 0 <= i < len(scope.aliases):
+                return bind(scope.aliases[i].value, Scope(scope.columns.clone(), [], scope.totals))
+            truth = truthNamed(e, scope)
+            if truth is Some:
+                return Ok(plain(Given(value.truthOf(truth.value))))
+            return Err(at.why.clone())
+        case Unary(op, a):
+            if op is Minus:
+                match a:
+                    case sql.Number(digits):
+                        if digits == "9223372036854775808":
+                            proof:
+                                assert value.least == -9223372036854775807 - 1
+                            return Ok(plain(Given(record.Integer(-9223372036854775807 - 1))))
+                    case _:
+                        pass
+            proof:
+                assert not (op is Minus and a == sql.Number("9223372036854775808"))
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            by: Option[By] = x.shape.by if op is Plus or isTold(x.shape.by) else None
+            proof:
+                assert by == (x.shape.by if op is Plus or isTold(x.shape.by) else None)
+            return Ok(Bound(Unary(op, x.expr.clone()), Shape(None, by)))
+        case Binary(op, a, b):
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            truth = truthNamed(b, scope)
+            proof:
+                assert truth == truthNamed(b, scope)
+            if (op is Is or op is IsNot) and truth is Some:
+                return Ok(plain(IsTruth(x.expr.clone(), truth.value, op is IsNot)))
+            y = try bind(b, scope)
+            proof:
+                assert bind(b, scope) is Ok and y == bind(b, scope).value
+            by = chosen(x.shape.by, y.shape.by)
+            how = between(x.shape, y.shape)
+            told = isTold(by)
+            proof:
+                assert x.expr == bind(a, scope).value.expr
+                assert y.expr == bind(b, scope).value.expr
+                assert by == chosen(bind(a, scope).value.shape.by, bind(b, scope).value.shape.by)
+                assert how == between(bind(a, scope).value.shape, bind(b, scope).value.shape)
+                assert told
+                    == isTold(chosen(bind(a, scope).value.shape.by, bind(b, scope).value.shape.by))
+                assert (by if told else None)
+                    == (
+                        chosen(bind(a, scope).value.shape.by, bind(b, scope).value.shape.by)
+                            if isTold(
+                                chosen(bind(a, scope).value.shape.by, bind(b, scope).value.shape.by)
+                            )
+                            else None
+                    )
+            return Ok(
+                Bound(
+                    Binary(op, x.expr.clone(), y.expr.clone(), how),
+                    Shape(None, by if told else None)
+                )
+            )
+        case IsNull(a, negated):
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            return Ok(plain(IsNull(x.expr.clone(), negated)))
+        case Between(a, low, high, negated):
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            from = try bind(low, scope)
+            proof:
+                assert bind(low, scope) is Ok and from == bind(low, scope).value
+            to = try bind(high, scope)
+            proof:
+                assert bind(high, scope) is Ok and to == bind(high, scope).value
+            return Ok(
+                plain(
+                    Between(
+                        x.expr.clone(),
+                        from.expr.clone(),
+                        to.expr.clone(),
+                        between(x.shape, from.shape),
+                        between(x.shape, to.shape),
+                        negated
+                    )
+                )
+            )
+        case Matches(how, a, pattern, escape, negated):
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            p = try bind(pattern, scope)
+            proof:
+                assert bind(pattern, scope) is Ok and p == bind(pattern, scope).value
+            if escape is None:
+                return Ok(plain(Matches(how, x.expr.clone(), p.expr.clone(), None, negated)))
+            c = try bind(escape.value, scope)
+            proof:
+                assert bind(escape.value, scope) is Ok and c == bind(escape.value, scope).value
+            return Ok(
+                plain(Matches(how, x.expr.clone(), p.expr.clone(), Some(c.expr.clone()), negated))
+            )
+        case In(a, among, negated):
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            items = bindAll(e, scope, len(among))
+            proof:
+                assert items == bindAll(e, scope, len(among))
+            wrong = firstProblem(items, 0)
+            proof:
+                assert wrong == firstProblem(items, 0)
+            if wrong is Some:
+                return Err(wrong.value.clone())
+            chosen = boundAt(items, 0)
+            proof:
+                assert chosen == boundAt(items, 0)
+            other: Option[By] = shapeOf(chosen).by if len(items) == 1 else None
+            proof:
+                assert other == (shapeOf(chosen).by if len(items) == 1 else None)
+            how = between(x.shape, Shape(None, other))
+            all_ = exprsOf(items)
+            proof:
+                assert x.expr == bind(a, scope).value.expr
+                assert all_ == [exprOf(b) for b in bindAll(e, scope, len(among))]
+                assert how
+                    == between(
+                        bind(a, scope).value.shape,
+                        Shape(
+                            None,
+                            shapeOf(boundAt(bindAll(e, scope, len(among)), 0)).by
+                                if len(bindAll(e, scope, len(among))) == 1
+                                else None
+                        )
+                    )
+            return Ok(plain(In(x.expr.clone(), all_, how, negated)))
+        case InQuery(_, _, _):
+            return Err(NotYet)
+        case Case(a, whens, other):
+            mut x = nothing()
+            if a is Some:
+                x = bind(a.value, scope)
+            proof:
+                assert x == (nothing() if a is None else bind(a.value, scope))
+            tests = bindWhens(e, scope, false, len(whens))
+            proof:
+                assert tests == bindWhens(e, scope, false, len(whens))
+            thens = bindWhens(e, scope, true, len(whens))
+            proof:
+                assert thens == bindWhens(e, scope, true, len(whens))
+            mut last = nothing()
+            if other is Some:
+                last = bind(other.value, scope)
+            proof:
+                assert last == (nothing() if other is None else bind(other.value, scope))
+            mut combined: List[Result[Bound, Problem]] = []
+            combined.push(x.clone())
+            combined.append(tests)
+            combined.append(thens)
+            combined.push(last.clone())
+            proof:
+                assert combined == [x] + tests + thens + [last]
+            wrong = firstProblem(combined, 0)
+            proof:
+                assert wrong == firstProblem(combined, 0)
+            if wrong is Some:
+                return Err(wrong.value.clone())
+            bound = whensOf(tests, thens, shapeOf(x), len(whens))
+            proof:
+                assert bound
+                    == [
+                        whenOf(boundAt(tests, i), boundAt(thens, i), shapeOf(x))
+                        for i in range(len(whens))
+                    ]
+            mut ofCase: Option[Expr] = None
+            if a is Some:
+                ofCase = Some(exprOf(x))
+            proof:
+                assert ofCase == (None if a is None else Some(exprOf(x)))
+            return Ok(plain(Case(ofCase, bound, Some(exprOf(last)))))
+        case Cast(a, to):
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            how = value.affinityOf(to)
+            return Ok(Bound(Cast(x.expr.clone(), how), Shape(Some(how), x.shape.by)))
+        case Collate(a, by):
+            how = value.collationOf(by)
+            if how is None:
+                return Err(NoCollation(by.own()))
+            x = try bind(a, scope)
+            proof:
+                assert bind(a, scope) is Ok and x == bind(a, scope).value
+            return Ok(Bound(x.expr.clone(), Shape(x.shape.affinity, Some(By(how.value, true)))))
+        case Call(name, args, distinct, star):
+            how = totalOf(name, len(args))
+            proof:
+                assert how == totalOf(name, len(args))
+            if totalOf(name, len(args)) is Some and not scope.totals:
+                proof:
+                    assert totalOf(name, len(args)) is Some and not scope.totals
+                return Err(Misplaced(name.own()))
+            proof:
+                assert not (totalOf(name, len(args)) is Some and not scope.totals)
+            if star and not (totalOf(name, len(args)) == Some(totals.Count) and len(args) == 0):
+                proof:
+                    assert star
+                        and not (totalOf(name, len(args)) == Some(totals.Count) and len(args) == 0)
+                return Err(WrongCount(name.own()))
+            proof:
+                assert not (
+                    star and not (totalOf(name, len(args)) == Some(totals.Count) and len(args) == 0)
+                )
+            if how is Some:
+                proof:
+                    assert how.value == totalOf(name, len(args)).value
+                if not takes(how.value, len(args), distinct, star):
+                    proof:
+                        assert totalOf(name, len(args)) is Some
+                            and not takes(totalOf(name, len(args)).value, len(args), distinct, star)
+                    return Err(WrongCount(name.own()))
+                proof:
+                    assert not (
+                        totalOf(name, len(args)) is Some
+                            and not takes(totalOf(name, len(args)).value, len(args), distinct, star)
+                    )
+            else:
+                proof:
+                    assert not (
+                        totalOf(name, len(args)) is Some
+                            and not takes(totalOf(name, len(args)).value, len(args), distinct, star)
+                    )
+            if totalOf(name, len(args)) is None and functions.flaw(name, len(args)) is Some:
+                proof:
+                    assert totalOf(name, len(args)) is None
+                        and functions.flaw(name, len(args)) is Some
+                if functions.flaw(name, len(args)) == Some(functions.Unknown):
+                    proof:
+                        assert functions.flaw(name, len(args)) == Some(functions.Unknown)
+                    return Err(NoFunction(name.own()))
+                proof:
+                    assert functions.flaw(name, len(args)) != Some(functions.Unknown)
+                return Err(WrongCount(name.own()))
+            proof:
+                assert not (
+                    totalOf(name, len(args)) is None and functions.flaw(name, len(args)) is Some
+                )
+            inner = Scope(
+                scope.columns.clone(),
+                scope.aliases.clone(),
+                scope.totals and totalOf(name, len(args)) is None
+            )
+            proof:
+                assert inner
+                    == Scope(
+                        scope.columns,
+                        scope.aliases,
+                        scope.totals and totalOf(name, len(args)) is None
+                    )
+            given = bindAll(e, inner, len(args))
+            proof:
+                assert given
+                    == bindAll(
+                        e,
+                        Scope(
+                            scope.columns,
+                            scope.aliases,
+                            scope.totals and totalOf(name, len(args)) is None
+                        ),
+                        len(args)
+                    )
+            wrong = firstProblem(given, 0)
+            proof:
+                assert wrong
+                    == firstProblem(
+                        bindAll(
+                            e,
+                            Scope(
+                                scope.columns,
+                                scope.aliases,
+                                scope.totals and totalOf(name, len(args)) is None
+                            ),
+                            len(args)
+                        ),
+                        0
+                    )
+            if wrong is Some:
+                return Err(wrong.value.clone())
+            all_ = exprsOf(given)
+            proof:
+                assert all_
+                    == [
+                        exprOf(b)
+                        for b in bindAll(
+                            e,
+                            Scope(
+                                scope.columns,
+                                scope.aliases,
+                                scope.totals and totalOf(name, len(args)) is None
+                            ),
+                            len(args)
+                        )
+                    ]
+            by = byOf(given, 0)
+            proof:
+                assert by
+                    == byOf(
+                        bindAll(
+                            e,
+                            Scope(
+                                scope.columns,
+                                scope.aliases,
+                                scope.totals and totalOf(name, len(args)) is None
+                            ),
+                            len(args)
+                        ),
+                        0
+                    )
+            if how is None:
+                return Ok(plain(Call(name.own(), all_, by)))
+            return Ok(plain(Many(how.value, all_, by, distinct)))
+        case Exists(_):
+            return Err(NotYet)
+        case Inner(_):
+            return Err(NotYet)
+
+fn exprsOf(items: List[Result[Bound, Problem]]) -> List[Expr]:
+    ensure result == [exprOf(b) for b in items]
+    mut out: List[Expr] = []
+    for i in range(len(items)):
+        invariant out == [exprOf(b) for b in items[:i]]
+        out.push(exprOf(items[i]))
+    return out
+
+fn whensOf(
+    tests: List[Result[Bound, Problem]], thens: List[Result[Bound, Problem]], of: Shape, n: int
+) -> List[When]:
+    ensure result == [whenOf(boundAt(tests, i), boundAt(thens, i), of) for i in range(n)]
+    mut out: List[When] = []
+    for i in range(n):
+        invariant out == [whenOf(boundAt(tests, j), boundAt(thens, j), of) for j in range(i)]
+        out.push(whenOf(boundAt(tests, i), boundAt(thens, i), of))
+    return out
+
+impl plain(take e: Expr) -> Bound:
+    return Bound(e, Shape(None, None))
 
 impl number(digits: Bytes) -> Result[record.Value, Problem]:
     if len(digits) > 2 and digits[0] == '0' and (digits[1] == 'x' or digits[1] == 'X'):
@@ -111,6 +489,440 @@ proof hexFromSlice(s: Bytes, i: int, before: int):
         == hexFrom(s, i + 1, 16 * before + hexWorth(s[i]))
     assert hexFrom(s, i, before) == hexFrom(s, i + 1, 16 * before + hexWorth(s[i]))
 
+impl truthNamed(e: sql.Expr, scope: Scope) -> Option[bool]:
+    match e:
+        case Column(table, name):
+            found = find(scope.columns, table, name)
+            if table != ""
+                    or not (found is Err)
+                    or aliasAt(scope.aliases, name, 0) < len(scope.aliases):
+                return None
+            if strings.equalFold(name, "TRUE"):
+                return Some(true)
+            if strings.equalFold(name, "FALSE"):
+                return Some(false)
+            return None
+        case _:
+            return None
+
+impl bindAll(e: sql.Expr, scope: Scope, n: int) -> List[Result[Bound, Problem]]:
+    decreases len(scope.aliases), size(e), 0, n
+    match e:
+        case In(_, among, _):
+            if n <= 0 or n > len(among):
+                return []
+            mut out: List[Result[Bound, Problem]] = []
+            for i in range(n):
+                invariant out == bindAll(e, scope, i)
+                proof:
+                    assert bindAll(e, scope, i + 1)
+                        == bindAll(e, scope, i) + [bind(among[i], scope)]
+                out.push(bind(among[i], scope))
+            return out
+        case Call(_, args, _, _):
+            if n <= 0 or n > len(args):
+                return []
+            mut out: List[Result[Bound, Problem]] = []
+            for i in range(n):
+                invariant out == bindAll(e, scope, i)
+                proof:
+                    assert bindAll(e, scope, i + 1) == bindAll(e, scope, i) + [bind(args[i], scope)]
+                out.push(bind(args[i], scope))
+            return out
+        case _:
+            return []
+
+impl firstProblem(items: List[Result[Bound, Problem]], i: int) -> Option[Problem]:
+    if i < 0 or i >= len(items):
+        return None
+    mut at = i
+    while at < len(items):
+        invariant 0 <= i and i <= at and at <= len(items)
+        invariant firstProblem(items, i) == firstProblem(items, at)
+        decreases len(items) - at
+        if items[at] is Err:
+            proof:
+                assert firstProblem(items, at) == Some(items[at].why)
+            return Some(items[at].why.clone())
+        proof:
+            assert firstProblem(items, at) == firstProblem(items, at + 1)
+        at += 1
+    proof:
+        assert firstProblem(items, at) == None
+    return None
+
+impl boundAt(items: List[Result[Bound, Problem]], i: int) -> Result[Bound, Problem]:
+    if 0 <= i < len(items):
+        return items[i].clone()
+    return nothing()
+
+impl exprOf(b: Result[Bound, Problem]) -> Expr:
+    match b:
+        case Ok(value):
+            return value.expr.clone()
+        case Err(_):
+            return Given(record.Null)
+
+impl bindWhens(e: sql.Expr, scope: Scope, then: bool, n: int) -> List[Result[Bound, Problem]]:
+    decreases len(scope.aliases), size(e), 0, n
+    match e:
+        case Case(_, whens, _):
+            if n <= 0 or n > len(whens):
+                return []
+            mut out: List[Result[Bound, Problem]] = []
+            for i in range(n):
+                invariant out == bindWhens(e, scope, then, i)
+                if then:
+                    proof:
+                        assert bindWhens(e, scope, true, i + 1)
+                            == bindWhens(e, scope, true, i) + [bind(whens[i].then, scope)]
+                    out.push(bind(whens[i].then, scope))
+                else:
+                    proof:
+                        assert bindWhens(e, scope, false, i + 1)
+                            == bindWhens(e, scope, false, i) + [bind(whens[i].test, scope)]
+                    out.push(bind(whens[i].test, scope))
+            return out
+        case _:
+            return []
+
+impl byOf(args: List[Result[Bound, Problem]], i: int) -> value.Collation:
+    if i < 0 or i >= len(args):
+        return value.Binary
+    mut at = i
+    while at < len(args):
+        invariant 0 <= i and i <= at and at <= len(args)
+        invariant byOf(args, i) == byOf(args, at)
+        decreases len(args) - at
+        by = shapeOf(args[at]).by
+        if by is Some:
+            proof:
+                assert byOf(args, at) == by.value.how
+            return by.value.how
+        proof:
+            assert byOf(args, at) == byOf(args, at + 1)
+        at += 1
+    proof:
+        assert byOf(args, at) == value.Binary
+    return value.Binary
+
+impl aliasAt(aliases: List[Alias], name: Bytes, i: int) -> at: int:
+    if i < 0 or i >= len(aliases):
+        return i
+    mut at = i
+    while at < len(aliases) and not strings.equalFold(aliases[at].name, name):
+        invariant 0 <= i and i <= at and at <= len(aliases)
+        invariant aliasAt(aliases, name, i) == aliasAt(aliases, name, at)
+        decreases len(aliases) - at
+        proof:
+            assert not strings.equalFold(aliases[at].name, name)
+            assert aliasAt(aliases, name, at) == aliasAt(aliases, name, at + 1)
+        at += 1
+    return at
+
+impl many(e: Expr) -> List[Expr]:
+    decreases size(e)
+    match e:
+        case Given(_):
+            return []
+        case At(_):
+            return []
+        case Unary(_, a):
+            return many(a)
+        case Binary(_, a, b, _):
+            mut out = many(a)
+            out.append(many(b))
+            return out
+        case IsTruth(a, _, _):
+            return many(a)
+        case IsNull(a, _):
+            return many(a)
+        case Between(a, low, high, _, _, _):
+            mut out = many(a)
+            out.append(many(low))
+            out.append(many(high))
+            return out
+        case Matches(_, a, pattern, escape, _):
+            mut out = many(a)
+            out.append(many(pattern))
+            if escape is Some:
+                out.append(many(escape.value))
+            return out
+        case In(a, among, _, _):
+            mut parts: List[List[Expr]] = []
+            for i in range(len(among)):
+                invariant parts == [many(b) for b in among[:i]]
+                parts.push(many(among[i]))
+            proof:
+                assert parts == [many(b) for b in among]
+            mut out = many(a)
+            out.append(concat(parts, 0))
+            return out
+        case Case(a, whens, other):
+            mut parts: List[List[Expr]] = []
+            for i in range(len(whens)):
+                invariant parts == [many(w.test) + many(w.then) for w in whens[:i]]
+                mut pair = many(whens[i].test)
+                pair.append(many(whens[i].then))
+                parts.push(pair)
+            proof:
+                assert parts == [many(w.test) + many(w.then) for w in whens]
+            mut out: List[Expr] = []
+            if a is Some:
+                out.append(many(a.value))
+            out.append(concat(parts, 0))
+            if other is Some:
+                out.append(many(other.value))
+            proof:
+                assert out
+                    == ([] if a is None else many(a.value))
+                        + concat(parts, 0)
+                        + ([] if other is None else many(other.value))
+            return out
+        case Cast(a, _):
+            return many(a)
+        case Call(_, args, _):
+            mut parts: List[List[Expr]] = []
+            for i in range(len(args)):
+                invariant parts == [many(b) for b in args[:i]]
+                parts.push(many(args[i]))
+            proof:
+                assert parts == [many(b) for b in args]
+            return concat(parts, 0)
+        case Many(_, _, _, _):
+            return [e.clone()]
+
+impl concat(lists: List[List[Expr]], i: int) -> List[Expr]:
+    if i < 0 or i >= len(lists):
+        return []
+    mut out: List[Expr] = []
+    mut at = i
+    while at < len(lists):
+        invariant i <= at and at <= len(lists)
+        invariant out + concat(lists, at) == concat(lists, i)
+        decreases len(lists) - at
+        proof:
+            before = out
+            assert concat(lists, at) == lists[at] + concat(lists, at + 1)
+        out.append(lists[at])
+        proof:
+            assert out == before + lists[at]
+            assert out + concat(lists, at + 1) == before + (lists[at] + concat(lists, at + 1))
+        at += 1
+    proof:
+        assert concat(lists, at) == []
+        assert out == concat(lists, i)
+    return out
+
+impl of(
+    e: Expr, row: List[record.Value], group: List[List[record.Value]]
+) -> Result[record.Value, Trouble]:
+    decreases size(e), 1, 0
+    match e:
+        case Given(v):
+            return Ok(v.clone())
+        case At(i):
+            if 0 <= i < len(row):
+                return Ok(row[i].clone())
+            return Ok(record.Null)
+        case Unary(op, a):
+            x = try of(a, row, group)
+            return Ok(unary(op, x))
+        case Binary(op, a, b, how):
+            x = try of(a, row, group)
+            proof:
+                assert of(a, row, group) is Ok
+                assert x == of(a, row, group).value
+            if op is And and value.truth(x) == Some(false):
+                proof:
+                    assert op is sql.And and value.truth(of(a, row, group).value) == Some(false)
+                return Ok(record.Integer(0))
+            proof:
+                assert not (op is sql.And and value.truth(of(a, row, group).value) == Some(false))
+            if op is Or and value.truth(x) == Some(true):
+                proof:
+                    assert op is sql.Or and value.truth(of(a, row, group).value) == Some(true)
+                return Ok(record.Integer(1))
+            proof:
+                assert not (op is sql.Or and value.truth(of(a, row, group).value) == Some(true))
+            yResult = of(b, row, group)
+            proof:
+                assert yResult == of(b, row, group)
+            match take yResult:
+                case Ok(y):
+                    proof:
+                        assert of(b, row, group) is Ok
+                        assert y == of(b, row, group).value
+                        assert x == of(a, row, group).value
+                    made = binary(op, x, y, how)
+                    proof:
+                        assert made
+                            == binary(op, of(a, row, group).value, of(b, row, group).value, how)
+                    return Ok(made)
+                case Err(why):
+                    proof:
+                        assert of(a, row, group) is Ok
+                        assert of(b, row, group) is Err
+                        assert why == of(b, row, group).why
+                    return Err(why)
+        case IsTruth(a, wanted, negated):
+            x = try of(a, row, group)
+            proof:
+                assert of(a, row, group) is Ok and x == of(a, row, group).value
+            made = value.truthOf((value.truth(x) == Some(wanted)) != negated)
+            proof:
+                assert made
+                    == value.truthOf(
+                        (value.truth(of(a, row, group).value) == Some(wanted)) != negated
+                    )
+            return Ok(made)
+        case IsNull(a, negated):
+            x = try of(a, row, group)
+            proof:
+                assert of(a, row, group) is Ok and x == of(a, row, group).value
+            made = value.truthOf((x is Null) != negated)
+            proof:
+                assert made == value.truthOf((of(a, row, group).value is Null) != negated)
+            return Ok(made)
+        case Between(a, low, high, above, below, negated):
+            x = try of(a, row, group)
+            from = try of(low, row, group)
+            to = try of(high, row, group)
+            both = joined(
+                true, compared(sql.AtLeast, x, from, above), compared(sql.AtMost, x, to, below)
+            )
+            if negated:
+                return Ok(unary(sql.Not, both))
+            return Ok(both)
+        case Matches(how, a, pattern, escape, negated):
+            x = try of(a, row, group)
+            p = try of(pattern, row, group)
+            if escape is None:
+                return Ok(matched(how, x, p, "", negated))
+            c = try of(escape.value, row, group)
+            if c is Null:
+                return Ok(record.Null)
+            if not isOneChar(value.textOf(c)):
+                return Err(BadEscape)
+            return Ok(matched(how, x, p, value.textOf(c), negated))
+        case In(a, among, how, negated):
+            x = try of(a, row, group)
+            mut items: List[Result[record.Value, Trouble]] = []
+            for i in range(len(among)):
+                invariant items == [of(b, row, group) for b in among[:i]]
+                items.push(of(among[i], row, group))
+            proof:
+                assert items == [of(b, row, group) for b in among]
+            wrong = firstTrouble(items, 0)
+            if wrong is Some:
+                return Err(wrong.value.clone())
+            found = foundIn(x, items, 0, how)
+            if negated:
+                return Ok(unary(sql.Not, found))
+            return Ok(found)
+        case Case(_, _, _):
+            return caseOf(e, 0, row, group)
+        case Cast(a, to):
+            x = try of(a, row, group)
+            return Ok(value.cast(x, to))
+        case Call(name, args, by):
+            mut given: List[Result[record.Value, Trouble]] = []
+            for i in range(len(args)):
+                invariant given == [of(b, row, group) for b in args[:i]]
+                given.push(of(args[i], row, group))
+            proof:
+                assert given == [of(b, row, group) for b in args]
+            wrong = firstTrouble(given, 0)
+            if wrong is Some:
+                return Err(wrong.value.clone())
+            mut values: List[record.Value] = []
+            for i in range(len(given)):
+                invariant values == [there(v) for v in given[:i]]
+                values.push(there(given[i]))
+            proof:
+                assert values == [there(v) for v in given]
+            v = functions.call(name, values, by)
+            match take v:
+                case Ok(x):
+                    return Ok(x)
+                case Err(_):
+                    return Err(Overflow)
+        case Many(how, args, by, distinct):
+            if len(args) == 0:
+                return Ok(record.Integer(len(group)))
+            first = each(args[0], group, len(group))
+            proof:
+                assert first == each(args[0], group, len(group))
+            mut second: List[Result[record.Value, Trouble]] = []
+            if len(args) > 1:
+                second = each(args[1], group, len(group))
+                proof:
+                    assert second == each(args[1], group, len(group))
+            else:
+                proof:
+                    assert second == []
+            mut wrong: Option[Trouble] = None
+            if len(args) > 1:
+                mut combined: List[Result[record.Value, Trouble]] = []
+                combined.append(first)
+                combined.append(second)
+                proof:
+                    assert combined == first + second
+                wrong = firstTrouble(combined, 0)
+                proof:
+                    assert wrong == firstTrouble(first + second, 0)
+            else:
+                wrong = firstTrouble(first, 0)
+                proof:
+                    assert first + second == first
+                    assert wrong == firstTrouble(first + second, 0)
+            if wrong is Some:
+                proof:
+                    assert firstTrouble(first + second, 0) is Some
+                    assert wrong.value == firstTrouble(first + second, 0).value
+                return Err(wrong.value.clone())
+            proof:
+                assert firstTrouble(first + second, 0) is None
+            mut firstValues: List[record.Value] = []
+            for i in range(len(first)):
+                invariant firstValues == [there(v) for v in first[:i]]
+                firstValues.push(there(first[i]))
+            proof:
+                assert firstValues == [there(v) for v in first]
+            mut secondValues: List[record.Value] = []
+            for i in range(len(second)):
+                invariant secondValues == [there(v) for v in second[:i]]
+                secondValues.push(there(second[i]))
+            proof:
+                assert secondValues == [there(v) for v in second]
+            v = totals.call(how, firstValues, secondValues, by, distinct)
+            proof:
+                assert v
+                    == totals.call(
+                        how, [there(v) for v in first], [there(v) for v in second], by, distinct
+                    )
+            match take v:
+                case Ok(x):
+                    proof:
+                        assert totals.call(
+                            how, [there(v) for v in first], [there(v) for v in second], by, distinct
+                        ) is Ok
+                        assert x
+                            == totals.call(
+                                how,
+                                [there(v) for v in first],
+                                [there(v) for v in second],
+                                by,
+                                distinct
+                            ).value
+                    return Ok(x)
+                case Err(_):
+                    proof:
+                        assert totals.call(
+                            how, [there(v) for v in first], [there(v) for v in second], by, distinct
+                        ) is Err
+                    return Err(Overflow)
+
 impl unary(op: sql.UnaryOp, v: record.Value) -> record.Value:
     match op:
         case Minus:
@@ -124,3 +936,139 @@ impl unary(op: sql.UnaryOp, v: record.Value) -> record.Value:
             if truth is None:
                 return record.Null
             return value.truthOf(not truth.value)
+
+impl firstTrouble(items: List[Result[record.Value, Trouble]], i: int) -> Option[Trouble]:
+    if i < 0 or i >= len(items):
+        return None
+    mut at = i
+    while at < len(items):
+        invariant 0 <= i and i <= at and at <= len(items)
+        invariant firstTrouble(items, i) == firstTrouble(items, at)
+        decreases len(items) - at
+        if items[at] is Err:
+            proof:
+                assert firstTrouble(items, at) == Some(items[at].why)
+            return Some(items[at].why.clone())
+        proof:
+            assert firstTrouble(items, at) == firstTrouble(items, at + 1)
+        at += 1
+    proof:
+        assert firstTrouble(items, at) == None
+    return None
+
+impl foundIn(
+    x: record.Value, items: List[Result[record.Value, Trouble]], i: int, how: Compared
+) -> record.Value:
+    if i < 0 or i >= len(items):
+        return record.Integer(0)
+    mut at = len(items)
+    mut acc = record.Integer(0)
+    while at > i:
+        invariant i <= at and at <= len(items)
+        invariant acc == foundIn(x, items, at, how)
+        decreases at - i
+        at -= 1
+        here = compared(sql.Equal, x, there(items[at]), how)
+        proof:
+            assert foundIn(x, items, at, how) == joined(false, here, foundIn(x, items, at + 1, how))
+            assert acc == foundIn(x, items, at + 1, how)
+        acc = joined(false, here, acc)
+    proof:
+        assert acc == foundIn(x, items, i, how)
+    return acc
+
+impl caseOf(
+    e: Expr, i: int, row: List[record.Value], group: List[List[record.Value]]
+) -> Result[record.Value, Trouble]:
+    decreases size(e), 0, casesFrom(e, i)
+    match e:
+        case Case(a, whens, other):
+            if i < 0 or i >= len(whens):
+                if other is Some:
+                    return of(other.value, row, group)
+                return Ok(record.Null)
+            mut at = i
+            while at < len(whens):
+                invariant 0 <= i and i <= at and at <= len(whens)
+                invariant caseOf(e, i, row, group) == caseOf(e, at, row, group)
+                decreases len(whens) - at
+                test = try of(whens[at].test, row, group)
+                if a is None:
+                    if value.truth(test) == Some(true):
+                        proof:
+                            assert caseOf(e, at, row, group) == of(whens[at].then, row, group)
+                        return of(whens[at].then, row, group)
+                    proof:
+                        assert caseOf(e, at, row, group) == caseOf(e, at + 1, row, group)
+                    at += 1
+                else:
+                    x = try of(a.value, row, group)
+                    same = compared(sql.Equal, x, test, whens[at].how)
+                    if value.truth(same) == Some(true):
+                        proof:
+                            assert caseOf(e, at, row, group) == of(whens[at].then, row, group)
+                        return of(whens[at].then, row, group)
+                    proof:
+                        assert caseOf(e, at, row, group) == caseOf(e, at + 1, row, group)
+                    at += 1
+            proof:
+                assert caseOf(e, at, row, group)
+                    == (of(other.value, row, group) if other is Some else Ok(record.Null))
+            if other is Some:
+                return of(other.value, row, group)
+            return Ok(record.Null)
+        case _:
+            return Ok(record.Null)
+
+impl there(v: Result[record.Value, Trouble]) -> record.Value:
+    match v:
+        case Ok(x):
+            return x.clone()
+        case Err(_):
+            return record.Null
+
+impl each(e: Expr, rows: List[List[record.Value]], n: int) -> List[Result[record.Value, Trouble]]:
+    decreases size(e), 2, n
+    if n <= 0:
+        return []
+    mut out: List[Result[record.Value, Trouble]] = []
+    for i in range(n):
+        invariant out == each(e, rows, i)
+        out.push(of(e, rows[i], []))
+    return out
+
+impl find(columns: List[Column], table: Bytes, name: Bytes) -> at: Result[int, Problem]:
+    first = nextNamed(columns, table, name, false, 0)
+    if first < len(columns):
+        if nextNamed(columns, table, name, false, first + 1) < len(columns):
+            return Err(Ambiguous(name.own()))
+        return Ok(first)
+    number_ = nextNamed(columns, table, "rowid", true, 0)
+    if not isRowid(name) or number_ >= len(columns):
+        return Err(NoColumn(table.own(), name.own()))
+    if nextNamed(columns, table, "rowid", true, number_ + 1) < len(columns):
+        return Err(Ambiguous(name.own()))
+    return Ok(number_)
+
+impl nextNamed(columns: List[Column], table: Bytes, name: Bytes, hidden: bool, i: int) -> at: int:
+    if i < 0 or i >= len(columns):
+        return i
+    mut at = i
+    while at < len(columns):
+        invariant 0 <= i and i <= at and at <= len(columns)
+        invariant nextNamed(columns, table, name, hidden, i)
+            == nextNamed(columns, table, name, hidden, at)
+        decreases len(columns) - at
+        if columns[at].hidden == hidden
+                and strings.equalFold(columns[at].name, name)
+                and (table == "" or strings.equalFold(columns[at].table, table)):
+            proof:
+                assert nextNamed(columns, table, name, hidden, at) == at
+            return at
+        proof:
+            assert nextNamed(columns, table, name, hidden, at)
+                == nextNamed(columns, table, name, hidden, at + 1)
+        at += 1
+    proof:
+        assert nextNamed(columns, table, name, hidden, at) == at
+    return at

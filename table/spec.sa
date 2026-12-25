@@ -198,6 +198,7 @@ private fn onlyFirst(keys: List[Key], n: int) -> List[Key]:
 # Where column i of so many stands in a record of a table WITHOUT ROWID, which has
 # the key first, and then all other columns.
 private fn placeOf(keys: List[Key], i: int, count: int) -> int:
+    require 0 <= i <= count and len(keys) + count <= 0x7fffffffffffffff
     at = keyAt(keys, i, 0)
     if at < len(keys):
         return at
