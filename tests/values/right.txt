@@ -1,0 +1,336 @@
+SELECT NULL, typeof(NULL), hex(NULL), length(hex(NULL))
+SELECT 0, typeof(0), hex(0)
+SELECT 1, -1, +1, ~0, typeof(1)
+SELECT 9223372036854775807, typeof(9223372036854775807), hex(9223372036854775807)
+SELECT -9223372036854775808, typeof(-9223372036854775808), hex(-9223372036854775808)
+SELECT 9223372036854775808, typeof(9223372036854775808)
+SELECT -9223372036854775809, typeof(-9223372036854775809)
+SELECT 1.0, 1.5, .5, 1e2, 1E-2, typeof(1.5), hex(1.5)
+SELECT 'abc', typeof('abc'), hex('abc'), length('abc')
+SELECT x'4142', typeof(x'4142'), hex(x'4142'), length(x'4142')
+SELECT x'', typeof(x''), hex(x''), length(x'')
+SELECT 'é', typeof('é'), hex('é'), length('é')
+SELECT '😀', length('😀'), hex('😀')
+SELECT TRUE, FALSE, typeof(TRUE), typeof(FALSE)
+SELECT 0x1f, 0X1F, typeof(0x1f)
+SELECT 0x7fffffffffffffff, typeof(0x7fffffffffffffff)
+SELECT 0x8000000000000000, typeof(0x8000000000000000)
+SELECT 0xffffffffffffffff, typeof(0xffffffffffffffff)
+SELECT 0x00000000000000000000000000000001, typeof(0x00000000000000000000000000000001)
+SELECT '', typeof(''), hex(''), length('')
+SELECT -NULL, +NULL, ~NULL, NOT NULL, typeof(-NULL)
+SELECT -1, +1, ~1, NOT 1
+SELECT -(-1), +(-1), ~(-1), NOT 0
+SELECT -1.5, +1.5, ~1.5, NOT 1.5
+SELECT -'12', +'12', ~'12', NOT '12'
+SELECT -'12abc', +'12abc', ~'12abc', NOT '12abc'
+SELECT -'abc', +'abc', ~'abc', NOT 'abc'
+SELECT -x'3132', +x'3132', ~x'3132', NOT x'3132'
+SELECT -x'00', ~x'00', NOT x'00'
+SELECT NOT 0.0, NOT -0.0, NOT 2
+SELECT NOT '', NOT '  ', NOT '0abc', NOT '1abc'
+SELECT NOT '2abc', NOT 0.1, NOT -0.1, typeof(NOT 'abc')
+SELECT NULL + 1, 1 + NULL, NULL + NULL, typeof(NULL + 1)
+SELECT NULL - 1, 1 - NULL, NULL - NULL, typeof(NULL - 1)
+SELECT NULL * 1, 1 * NULL, NULL * NULL, typeof(NULL * 1)
+SELECT NULL / 1, 1 / NULL, NULL / NULL, typeof(NULL / 1)
+SELECT NULL % 1, 1 % NULL, NULL % NULL, typeof(NULL % 1)
+SELECT 7 + 3, 7 - 3, 7 * 3, 7 / 3, 7 % 3
+SELECT -7 + 3, -7 - 3, -7 * 3, -7 / 3, -7 % 3
+SELECT 7 / -3, -7 / -3, 7 % -3, -7 % -3
+SELECT 7.0 + 3, 7.0 - 3, 7.0 * 3, 7.0 / 3, 7.0 % 3
+SELECT 7 + 3.0, 7 - 3.0, 7 * 3.0, 7 / 3.0, 7 % 3.0
+SELECT 7.5 + 2.5, 7.5 - 2.5, 7.5 * 2.5, 7.5 / 2.5, 7.5 % 2.5
+SELECT 7.5 % 2, -7.5 % 2, 7.5 % -2
+SELECT '12' + 1, '12' - 1, '12' * 2, '12' / 5, '12' % 5
+SELECT '12abc' + 1, '  -3.5e2xyz' + 1, 'abc' + 1, '' + 1, ' ' + 1
+SELECT x'3132' + 1, x'00' + 1, x'ff' + 1
+SELECT '1e3' + 1, '0x10' + 0, '1e' + 1, '1e+' + 1, '1e2' + 1, '1e-2' + 1
+SELECT '.' + 1, '-.5' + 1, '+.5' + 1, '1.' + 1, '1..2' + 1, '-0' + 0
+SELECT typeof('12' + 1), typeof('12' + 1.5), typeof('abc' + 1)
+SELECT 9223372036854775807 + 0, -9223372036854775808 - 0
+SELECT 9223372036854775807 + 1, -9223372036854775808 - 1
+SELECT 9223372036854775807 - -1, -9223372036854775808 - 1
+SELECT 9223372036854775807 * 2, -9223372036854775808 * -1
+SELECT 9223372036854775807 * 9223372036854775807
+SELECT 9223372036854775807 / -1, -9223372036854775808 / -1
+SELECT 9223372036854775807 % -1, -9223372036854775808 % -1
+SELECT -9223372036854775808 % 3, -9223372036854775808 / 3
+SELECT 9223372036854775807 + 1 = 9223372036854775808.0
+SELECT typeof(9223372036854775807 + 1), typeof(-9223372036854775808 - 1)
+SELECT abs(-9223372036854775807), abs(9223372036854775807)
+SELECT 1 / 0, 1 % 0, 1.0 / 0.0, 1.0 % 0.0, 0 / 0, 0 % 0
+SELECT NULL / 0, NULL % 0, 1 / NULL, 1 % NULL
+SELECT '12' / 0, x'3132' % 0
+SELECT typeof(1 / 0), typeof(1 % 0), typeof(1.0 / 0.0)
+SELECT 1 << 0, 1 << 1, 1 << 62, 1 << 63, 1 << 64, 1 << 65
+SELECT 1 >> 0, 1 >> 1, 1 >> 62, 1 >> 63, 1 >> 64, 1 >> 65
+SELECT -1 << 0, -1 << 1, -1 << 63, -1 << 64, -1 << 65
+SELECT -1 >> 0, -1 >> 1, -1 >> 63, -1 >> 64, -1 >> 65
+SELECT 1 << -1, 1 << -63, 1 << -64, 1 << -65
+SELECT 1 >> -1, 1 >> -63, 1 >> -64, 1 >> -65
+SELECT -1 << -1, -1 >> -1, 8 >> -1, -8 >> -1, -8 >> 1, -8 >> 2
+SELECT NULL << 1, 1 << NULL, NULL >> 1, 1 >> NULL
+SELECT '2' << 2, 2 << '3', x'32' << 1, 1 << 'abc'
+SELECT 5 & 3, 5 | 3, -1 & 255, -1 | 0, 0 | 0, 0 & 0
+SELECT NULL & 1, 1 | NULL, NULL | NULL, NULL & NULL
+SELECT '5' & '3', 1.9 & 3.9, x'35' | 0, 'abc' & 1
+SELECT ~0 & 255, ~(-1), ~1.9, typeof(5 & 3)
+SELECT 1 << 63 | 1, 1 << 63 >> 63, 1 << 62 + 1
+SELECT 'a' || 'b', 'a' || 1, 1 || 2, 1.5 || 'x'
+SELECT NULL || 'a', 'a' || NULL, x'41' || 'B', 'A' || x'42'
+SELECT '' || '', 'a' || '', '' || 'b', 1 || 2 || 3
+SELECT typeof(1 || 2), typeof(NULL || 'a'), typeof(x'41' || x'42')
+SELECT hex(x'41' || x'42'), length('é' || 'a')
+SELECT 1 = 1, 1 = 2, 1 = NULL, NULL = NULL
+SELECT NULL IS NULL, NULL IS NOT NULL, 1 IS 1, 1 IS NOT 1
+SELECT 1 IS DISTINCT FROM 2, 1 IS NOT DISTINCT FROM 1
+SELECT NULL IS DISTINCT FROM NULL, NULL IS NOT DISTINCT FROM NULL
+SELECT 1 IS DISTINCT FROM NULL, NULL IS DISTINCT FROM 1
+SELECT 1 <> 2, 1 != 2, 1 < 2, 1 <= 1, 2 > 1, 2 >= 2
+SELECT NULL < 1, 1 <= NULL, NULL > NULL, NULL >= NULL
+SELECT 1 = '1', 1 = 1.0, '1' = '1.0', 'a' = 'a', 'a' < 'b', 'A' < 'a'
+SELECT 'a' > 'B', 'a' = 'a ', 'a ' = 'a', 'a' < 'a '
+SELECT x'41' = 'A', x'41' = x'41', x'41' < x'42', x'41' < 'a'
+SELECT NULL ISNULL, NULL NOTNULL, NULL NOT NULL, 1 ISNULL, 1 NOTNULL, 1 NOT NULL
+SELECT 1 IS TRUE, 0 IS FALSE, 1 IS NOT TRUE, 0 IS NOT FALSE
+SELECT TRUE IS TRUE, FALSE IS FALSE, NULL IS TRUE, NULL IS FALSE
+SELECT 1 IS 1.0, '1' IS 1, NULL IS NOT DISTINCT FROM NULL
+SELECT 1 BETWEEN 0 AND 2, 1 BETWEEN 1 AND 1, 0 BETWEEN 1 AND 2
+SELECT 1 NOT BETWEEN 0 AND 2, 3 NOT BETWEEN 0 AND 2
+SELECT NULL BETWEEN 0 AND 2, 1 BETWEEN NULL AND 2, 1 BETWEEN 0 AND NULL
+SELECT NULL NOT BETWEEN 0 AND 2, 3 NOT BETWEEN NULL AND 2
+SELECT 'b' BETWEEN 'a' AND 'c', 'B' BETWEEN 'a' AND 'c'
+SELECT 'B' COLLATE NOCASE BETWEEN 'a' AND 'c'
+SELECT 2 BETWEEN '1' AND '3', '2' BETWEEN 1 AND 3
+SELECT '2' COLLATE BINARY BETWEEN '1' AND '3'
+SELECT 2 BETWEEN 1.5 AND 2.5, typeof(2 BETWEEN 1 AND 3)
+SELECT 1 IN (1, 2, 3), 1 NOT IN (1, 2), 4 IN (1, 2), 4 NOT IN (1, 2)
+SELECT NULL IN (1, 2), 1 IN (NULL, 1), 2 IN (NULL, 1)
+SELECT 2 NOT IN (NULL, 1), NULL NOT IN (1, 2)
+SELECT NULL IN (), 1 IN (), 1 NOT IN (), NULL NOT IN ()
+SELECT 'a' IN ('A', 'B'), 'a' COLLATE NOCASE IN ('A', 'B')
+SELECT 'a' COLLATE BINARY IN ('A', 'B'), 'a' IN ('A' COLLATE NOCASE, 'B')
+SELECT 1 IN ('1', '2'), '1' IN (1, 2), '1' IN (1.0, 2)
+SELECT '1.0' IN (1, 2), 1 IN (1.0, 2), 1.0 IN (1, 2)
+SELECT CAST('1' AS INTEGER) IN (1, 2), CAST('1' AS INTEGER) IN ('1', '2')
+SELECT CAST(1 AS TEXT) IN ('1', '2'), CAST(1 AS TEXT) IN (1, 2)
+SELECT 'abc' LIKE 'abc', 'abc' LIKE 'a%', 'abc' LIKE '%c', 'abc' LIKE 'a_c'
+SELECT 'abc' LIKE 'A%', 'ABC' LIKE 'a%', 'abc' NOT LIKE 'a%'
+SELECT NULL LIKE 'a%', 'abc' LIKE NULL, NULL NOT LIKE 'a%'
+SELECT 'abc' LIKE '', '' LIKE '%', '' LIKE '_', 'a' LIKE '_'
+SELECT 'a%b' LIKE 'a\%b' ESCAPE '\', 'a_b' LIKE 'a\_b' ESCAPE '\'
+SELECT 'a\b' LIKE 'a\\b' ESCAPE '\', 'abc' LIKE 'a%' ESCAPE '\'
+SELECT 'a%b' LIKE 'a!%b' ESCAPE '!', 'a_b' NOT LIKE 'a!_b' ESCAPE '!'
+SELECT 'é' LIKE '_', 'é' LIKE '%', 'aé' LIKE 'a_', 'aé' LIKE 'a__'
+SELECT '😀' LIKE '_', '😀' LIKE '__', 'é' LIKE 'É', 'É' LIKE 'é'
+SELECT 'abc' GLOB 'abc', 'abc' GLOB 'a*', 'abc' GLOB '*c', 'abc' GLOB 'a?c'
+SELECT 'abc' GLOB 'A*', 'abc' NOT GLOB 'a*', 'abc' GLOB 'a*c'
+SELECT NULL GLOB 'a*', 'abc' GLOB NULL, '' GLOB '*', '' GLOB '?'
+SELECT 'a' GLOB '[abc]', 'd' GLOB '[abc]', 'b' GLOB '[a-c]', 'd' GLOB '[a-c]'
+SELECT 'b' GLOB '[^a]', 'a' GLOB '[^a]', ']' GLOB '[]]', '-' GLOB '[-]'
+SELECT 'b' GLOB '[a-cx-z]', 'y' GLOB '[a-cx-z]', 'm' GLOB '[a-cx-z]'
+SELECT 'é' GLOB '?', '😀' GLOB '?', 'é' GLOB '[à-ÿ]', 'a' GLOB '[à-ÿ]'
+SELECT 'abc' GLOB 'a[b]c', 'abc' GLOB 'a[^b]c', 'a]c' GLOB 'a[]]c'
+SELECT 'a-c' GLOB 'a[-]c', 'abc' GLOB 'a[b', 'abc' GLOB '[a-c]bc'
+SELECT CASE WHEN 1 THEN 'a' ELSE 'b' END, CASE WHEN 0 THEN 'a' ELSE 'b' END
+SELECT CASE WHEN NULL THEN 'a' ELSE 'b' END, CASE WHEN 1 THEN 'a' END
+SELECT CASE WHEN 0 THEN 'a' END, CASE WHEN 2 THEN 'a' ELSE 'b' END
+SELECT CASE 1 WHEN 1 THEN 'a' WHEN 2 THEN 'b' ELSE 'c' END
+SELECT CASE 3 WHEN 1 THEN 'a' WHEN 2 THEN 'b' ELSE 'c' END
+SELECT CASE NULL WHEN NULL THEN 'a' ELSE 'b' END
+SELECT CASE 'a' COLLATE NOCASE WHEN 'A' THEN 1 ELSE 2 END
+SELECT CASE '2' WHEN 2 THEN 'yes' ELSE 'no' END
+SELECT CASE CAST('2' AS INTEGER) WHEN 2 THEN 'yes' ELSE 'no' END
+SELECT CASE WHEN '2' = 2 THEN 1 ELSE 0 END
+SELECT CASE 1 WHEN 1 THEN NULL ELSE 'x' END
+SELECT CASE WHEN 1 THEN 2 WHEN 1 THEN 3 END
+SELECT CASE 2 WHEN 1 THEN 'a' WHEN 2 THEN 'b' END
+SELECT CAST(NULL AS INTEGER), typeof(CAST(NULL AS INTEGER))
+SELECT CAST(NULL AS TEXT), CAST(NULL AS REAL), CAST(NULL AS BLOB), CAST(NULL AS NUMERIC)
+SELECT CAST(1 AS TEXT), typeof(CAST(1 AS TEXT)), CAST(1 AS BLOB), typeof(CAST(1 AS BLOB))
+SELECT hex(CAST(1 AS BLOB)), CAST(1 AS INTEGER), CAST(1 AS INT), CAST(1 AS BIGINT)
+SELECT CAST(1 AS REAL), CAST(1 AS DOUBLE), CAST(1 AS FLOAT), CAST(1 AS DOUBLE PRECISION)
+SELECT CAST(1 AS NUMERIC), CAST(1 AS DECIMAL(10, 2)), CAST(1 AS DECIMAL)
+SELECT CAST(1 AS VARCHAR(10)), CAST(1 AS CHAR), CAST(1 AS CLOB), CAST(1 AS CHARACTER VARYING(10))
+SELECT CAST(1 AS UNSIGNED BIG INT), CAST(1 AS RAW)
+SELECT CAST('123' AS INTEGER), typeof(CAST('123' AS INTEGER))
+SELECT CAST('12abc' AS INTEGER), CAST('abc' AS INTEGER), CAST('' AS INTEGER)
+SELECT CAST('  -12' AS INTEGER), CAST('9223372036854775808' AS INTEGER)
+SELECT CAST('-9223372036854775809' AS INTEGER)
+SELECT CAST(1.9 AS INTEGER), CAST(-1.9 AS INTEGER)
+SELECT CAST(1e20 AS INTEGER), CAST(-1e20 AS INTEGER)
+SELECT CAST('1.9' AS INTEGER), CAST('-1.9' AS INTEGER)
+SELECT CAST('123' AS REAL), typeof(CAST('123' AS REAL))
+SELECT CAST('12abc' AS REAL), CAST('abc' AS REAL), CAST('1e3' AS REAL)
+SELECT CAST('  -1.5e2x' AS REAL), CAST(1 AS REAL), typeof(CAST(1 AS REAL))
+SELECT CAST('123' AS NUMERIC), typeof(CAST('123' AS NUMERIC))
+SELECT CAST('1.5' AS NUMERIC), typeof(CAST('1.5' AS NUMERIC))
+SELECT CAST('1e3' AS NUMERIC), typeof(CAST('1e3' AS NUMERIC))
+SELECT CAST('abc' AS NUMERIC), typeof(CAST('abc' AS NUMERIC))
+SELECT CAST('123abc' AS NUMERIC), typeof(CAST('123abc' AS NUMERIC))
+SELECT CAST(' 123 ' AS NUMERIC), typeof(CAST(' 123 ' AS NUMERIC))
+SELECT CAST('123' AS TEXT), typeof(CAST('123' AS TEXT))
+SELECT CAST(1.5 AS TEXT), CAST(1e15 AS TEXT), CAST(x'4142' AS TEXT)
+SELECT typeof(CAST(x'4142' AS TEXT)), hex(CAST('123' AS BLOB))
+SELECT CAST(1.5 AS BLOB), hex(CAST(1.5 AS BLOB)), hex(CAST(x'4142' AS BLOB))
+SELECT CAST('1e3' AS INTEGER), CAST('1e3' AS TEXT), CAST('0x10' AS INTEGER)
+SELECT CAST('0x10' AS NUMERIC), typeof(CAST('0x10' AS NUMERIC))
+SELECT CAST('2.0' AS NUMERIC), typeof(CAST('2.0' AS NUMERIC))
+SELECT CAST('1' AS INTEGER) = 1, CAST('1' AS INTEGER) = '1'
+SELECT CAST(1 AS TEXT) = '1', CAST(1 AS TEXT) = 1, CAST(1 AS TEXT) = '1.0'
+SELECT CAST('1.0' AS TEXT) = 1, CAST('01' AS INTEGER) = 1, CAST('01' AS TEXT) = '01'
+SELECT CAST('01' AS TEXT) = 1, CAST('2' AS INTEGER) > 1, CAST('2' AS INTEGER) > '10'
+SELECT CAST(2 AS TEXT) > '10', CAST(2 AS TEXT) > 10
+SELECT CAST('2' AS NUMERIC) = 2, CAST('2' AS NUMERIC) = '2'
+SELECT CAST('2.0' AS NUMERIC) = 2, CAST('2.0' AS NUMERIC) = '2'
+SELECT CAST('2' AS INTEGER) BETWEEN 1 AND 3, CAST('2' AS INTEGER) BETWEEN '1' AND '3'
+SELECT CAST(2 AS TEXT) BETWEEN '1' AND '3', CAST(2 AS TEXT) BETWEEN 1 AND 3
+SELECT CASE CAST('1' AS INTEGER) WHEN '1' THEN 1 ELSE 0 END
+SELECT CASE CAST('1' AS INTEGER) WHEN 1 THEN 1 ELSE 0 END
+SELECT CASE CAST(1 AS TEXT) WHEN 1 THEN 1 ELSE 0 END
+SELECT 'a' COLLATE NOCASE = 'A', 'a' COLLATE NOCASE < 'B'
+SELECT 'a' COLLATE BINARY = 'A', 'a' = 'A' COLLATE NOCASE
+SELECT 'a' COLLATE RTRIM = 'a   ', 'a   ' COLLATE RTRIM = 'a'
+SELECT 'a' COLLATE NOCASE = 'A' COLLATE BINARY, 'a' COLLATE BINARY = 'A' COLLATE NOCASE
+SELECT 'a' COLLATE NOCASE IN ('A', 'B'), 'a' COLLATE BINARY IN ('A', 'B')
+SELECT 'a' IN ('A' COLLATE NOCASE, 'B'), 'a' COLLATE NOCASE BETWEEN 'A' AND 'B'
+SELECT 'a' COLLATE BINARY BETWEEN 'A' AND 'B', 'a' COLLATE NOCASE LIKE 'A'
+SELECT 'a' COLLATE NOCASE GLOB 'A', 'a' COLLATE NOCASE || 'b', typeof('a' COLLATE NOCASE)
+SELECT CAST('1' AS TEXT) COLLATE NOCASE = '1', CAST(1 AS TEXT) COLLATE NOCASE = '1'
+SELECT abs(1), abs(-1), abs(0), abs(-1.5), abs(1.5)
+SELECT abs('12'), abs('-12'), abs('12abc'), abs('abc'), abs(x'3132'), abs(NULL)
+SELECT typeof(abs(-1)), typeof(abs(-1.5)), typeof(abs('12')), typeof(abs(NULL))
+SELECT coalesce(NULL, 1), coalesce(NULL, NULL, 2), coalesce(1, 2)
+SELECT coalesce(NULL, NULL, NULL), coalesce(NULL, NULL, 3, 4)
+SELECT coalesce('a', NULL), typeof(coalesce(NULL, 1.5))
+SELECT ifnull(NULL, 1), ifnull(1, 2), ifnull(NULL, NULL), ifnull(NULL, 'x')
+SELECT ifnull('x', NULL), typeof(ifnull(NULL, 1))
+SELECT iif(1, 'a', 'b'), iif(0, 'a', 'b'), iif(NULL, 'a', 'b')
+SELECT iif(2, 'a', 'b'), iif('0', 'a', 'b'), iif('1', 'a', 'b')
+SELECT iif('abc', 'a', 'b'), iif('2abc', 'a', 'b')
+SELECT iif(0.0, 'a', 'b'), iif(0.5, 'a', 'b')
+SELECT iif(x'00', 'a', 'b'), iif(x'31', 'a', 'b')
+SELECT instr('abc', 'b'), instr('abc', 'z'), instr('abc', '')
+SELECT instr('', 'a'), instr('', ''), instr('aé', 'é'), instr('éa', 'a')
+SELECT instr(x'010203', x'02'), instr('abc', x'62'), instr(NULL, 'a'), instr('a', NULL)
+SELECT typeof(instr('a', 'a')), instr('éa', x'61')
+SELECT length(NULL), length(''), length('abc'), length('é'), length('😀')
+SELECT length(123), length(1.5), length(x''), length(x'0102'), typeof(length('a'))
+SELECT lower(NULL), upper(NULL), lower('AbC'), upper('AbC')
+SELECT lower('123'), upper('123'), lower('é'), upper('é'), lower('Ä'), upper('ä')
+SELECT typeof(lower('A')), typeof(upper(NULL))
+SELECT trim('  abc  '), ltrim('  abc  '), rtrim('  abc  ')
+SELECT trim('xxabcxx', 'x'), ltrim('xxabc', 'x'), rtrim('abcxx', 'x')
+SELECT trim('xyabcxy', 'xy'), ltrim('xyabc', 'xy'), rtrim('abcxy', 'xy')
+SELECT trim('abc', ''), ltrim('abc', ''), rtrim('abc', '')
+SELECT trim(NULL), trim('a', NULL), ltrim(NULL), rtrim('a', NULL)
+SELECT trim('éaé', 'é'), ltrim('éa', 'é'), rtrim('aé', 'é')
+SELECT max(1, 2), min(1, 2), max(1, 2, 3), min(1, 2, 3)
+SELECT max(NULL, 1), min(NULL, 1), max(1, NULL), min(1, NULL)
+SELECT max('a', 'b'), min('a', 'b'), max('A', 'a'), max('A' COLLATE NOCASE, 'a')
+SELECT min('A' COLLATE NOCASE, 'a'), max(1, '2'), min(1, '2')
+SELECT max(1, 1.5), min(1, 1.5), max(1, 1.0), min(1, 1.0)
+SELECT max(1, 2, 2, 1), min(1, 2, 2, 1), typeof(max(1, 1.0)), typeof(min(1, 1.0))
+SELECT nullif(1, 1), nullif(1, 2), nullif(NULL, 1), nullif(1, NULL)
+SELECT nullif(NULL, NULL), nullif('a', 'A'), nullif('a' COLLATE NOCASE, 'A')
+SELECT nullif(1, '1'), nullif(1, 1.0), typeof(nullif(1, 1))
+SELECT replace('abc', 'b', 'x'), replace('abc', 'b', ''), replace('abc', 'z', 'x')
+SELECT replace('abc', '', 'x'), replace('aaa', 'a', 'aa')
+SELECT replace(NULL, 'a', 'b'), replace('a', NULL, 'b'), replace('a', 'b', NULL)
+SELECT replace('éa', 'é', 'e'), replace('abc', 'bc', 'BC'), replace('', 'a', 'b')
+SELECT substr('abcdef', 2), substr('abcdef', 2, 3), substr('abcdef', 0)
+SELECT substr('abcdef', 0, 2), substr('abcdef', -2), substr('abcdef', -2, 1)
+SELECT substr('abcdef', -2, -1), substr('abcdef', 2, -1), substr('abcdef', 10)
+SELECT substr('abcdef', 10, 2), substr('abcdef', 2, 0), substr('abcdef', 2, -10)
+SELECT substr('abcdef', -10, 3), substr(NULL, 1), substr('a', NULL)
+SELECT substr('a', 1, NULL), substr('éa', 1, 1), substr('éa', 2, 1)
+SELECT substr(x'010203', 2, 2), hex(substr(x'010203', 2, 2))
+SELECT substring('abcdef', 2, 3), typeof(substr('abcdef', 2, 1))
+SELECT typeof(NULL), typeof(1), typeof(1.0), typeof('a'), typeof(x'00')
+SELECT typeof(TRUE), typeof(1 + 1), typeof(1 + 1.0), typeof(1 / 0)
+SELECT hex(NULL), hex(''), hex('abc'), hex('é'), hex(1), hex(-1)
+SELECT hex(x'00ff'), hex(x''), typeof(hex('a')), typeof(hex(NULL))
+SELECT 1e15, 1e14, 1e-4, 1e-5, 1e-6, 0.1 + 0.2, 1.0 / 3.0, 1 / 3.0
+SELECT 2.0 / 3.0, 1e300, 1e-300, 1e400, -1e400, 1.0, -1.0
+SELECT 0.0, -0.0, 100000000000000.0, 999999999999999.0, 1000000000000000.0
+SELECT 0.0001, 0.00001, typeof(1e400), typeof(1e-400)
+SELECT 1e15 = 1000000000000000.0, 1e14 = 100000000000000.0
+SELECT 1e-5 = 0.00001, 0.1 + 0.2 = 0.3, 0.1 + 0.2 = 0.30000000000000004
+SELECT 1e308 * 10, -1e308 * 10, 1e-308 / 10, 0.0 / 0.0
+SELECT 9007199254740992.0, 9007199254740993.0, 0.1, 0.2, 0.3
+SELECT 1.0 / 7.0, 22.0 / 7.0, 1.23456789012345, 123456789012345.0
+SELECT -1.0 / 3.0, -1e-5, -1e15, -0.0001, 5e-324
+SELECT 1.7976931348623157e308, 2.2250738585072014e-308
+SELECT 1e15 + 1, 1e14 + 1, 0.1 + 0.2 - 0.3
+SELECT 'a' || 1.0, 1.0 || 1, NULL || NULL, hex(x'00' || x'01')
+SELECT 1 & 1.0, 1 | 1.0, 1 << 1.0, 1 >> 1.0, '1' & '2'
+SELECT '10' / '3', '10.5' / '2', '10.5' % '2'
+SELECT x'3130' / 3, x'3130' % 3, '  42  ' + 0
+SELECT CASE WHEN 0.0 THEN 1 ELSE 2 END, CASE WHEN -0.0 THEN 1 ELSE 2 END
+SELECT CASE WHEN x'00' THEN 1 ELSE 2 END, CASE WHEN x'01' THEN 1 ELSE 2 END
+SELECT 1 BETWEEN 'a' AND 'z', 'b' BETWEEN 'a' AND 'z'
+SELECT 1 NOT IN (2, 3), 'a' NOT IN ('b', 'c')
+SELECT 'abc' LIKE '%b%', 'abc' LIKE '%_%', 'abc' LIKE 'a%c'
+SELECT 'a' GLOB '*', 'a' GLOB '?', 'a' GLOB '[a]', 'a' GLOB '[!a]'
+SELECT 'a' GLOB '[^a]', 'b' GLOB '[^a]', 'ab' GLOB 'a?', 'ab' GLOB 'a*'
+SELECT CAST('0' AS REAL), CAST('0.0' AS NUMERIC), typeof(CAST('0.0' AS NUMERIC))
+SELECT CAST('-0' AS INTEGER), CAST('-0.0' AS NUMERIC), typeof(CAST('-0.0' AS NUMERIC))
+SELECT CAST('  ' AS INTEGER), CAST('  ' AS REAL), CAST('  ' AS NUMERIC)
+SELECT typeof(CAST('  ' AS NUMERIC)), CAST(' 1 ' AS TEXT), hex(CAST(' 1 ' AS TEXT))
+SELECT abs('  -3.5xyz'), abs('-0'), typeof(abs('-0'))
+SELECT min('1', 2), max('1', 2), min(2, '1'), max(2, '1')
+SELECT min('a' COLLATE NOCASE, 'A'), max('a' COLLATE NOCASE, 'A')
+SELECT nullif('1', 1), nullif(1.0, 1), typeof(nullif(1.0, 1))
+SELECT instr('abcabc', 'bc'), instr('abcabc', 'c'), instr('éé', 'é')
+SELECT replace('abcabc', 'ab', 'x'), replace('abc', 'abc', '')
+SELECT substr('abc', 1, 100), substr('abc', -100, 100), substr('abc', 100, 100)
+SELECT length(1.0), length(1e15), hex(1e15), hex(-0.0)
+SELECT trim('a b', 'ab'), ltrim('a b', 'ab'), rtrim('a b', 'ab')
+SELECT lower('ABC123xyz'), upper('abc123XYZ')
+SELECT 1 + 2 * 3 - 4 / 2 % 3
+SELECT (1 + 2) * (3 - 4), 1 + (2 * 3)
+SELECT 1 << 2 >> 1, 1 << 2 & 7, 1 | 2 & 7
+SELECT 10 / 2, 10 / 2.0, 10.0 / 2, 10 % 3, 10.0 % 3
+SELECT 1 = 1.0, '1' = 1, '1' = 1.0, x'31' = '1'
+SELECT 1 IS 1.0, 1 IS NOT 1.0, '1' IS 1, '1' IS NOT 1
+SELECT 1 < '2', '1' < 2, 1 < 'a', 'a' < 1, x'41' > 1
+SELECT 1 BETWEEN 1 AND NULL, 1 BETWEEN NULL AND 1
+SELECT 1 NOT BETWEEN 1 AND NULL, NULL NOT BETWEEN 1 AND 2
+SELECT 'a' IN ('a', NULL), 'a' NOT IN ('a', NULL)
+SELECT NULL LIKE NULL, NULL GLOB NULL, NULL NOT GLOB 'a'
+SELECT 'abc' GLOB 'a[b-d]c', 'abc' GLOB 'a[^b]c', 'abc' GLOB 'a[]c]'
+SELECT 'a' LIKE 'A', 'A' LIKE 'a', 'z' LIKE '[a-z]'
+SELECT CASE WHEN '0' THEN 1 ELSE 2 END, CASE WHEN '1' THEN 1 ELSE 2 END
+SELECT CASE 1.0 WHEN 1 THEN 'a' ELSE 'b' END, CASE 1 WHEN 1.0 THEN 'a' ELSE 'b' END
+SELECT CAST(1 AS VARCHAR), CAST(1 AS CHARACTER(5)), CAST(1 AS NATIVE CHARACTER(5))
+SELECT CAST(1 AS FLOATING POINT), CAST(1 AS REAL(5)), CAST(1 AS NUMERIC(5,2))
+SELECT CAST('1' AS INTEGER) + 1, CAST(1 AS TEXT) || '2'
+SELECT 'a' COLLATE RTRIM = 'a  ', 'a  ' COLLATE RTRIM < 'a'
+SELECT 'a' COLLATE NOCASE < 'B', 'a' COLLATE NOCASE > 'B'
+SELECT 'a' COLLATE NOCASE IN ('B', 'a'), 'a' COLLATE NOCASE BETWEEN 'A' AND 'C'
+SELECT abs('-9223372036854775807'), abs('9223372036854775807')
+SELECT coalesce(NULL, 'x', 1), coalesce(1, NULL, 2, 3)
+SELECT ifnull(NULL, NULL), ifnull(0, 1), ifnull('', 'x')
+SELECT iif(' 1', 'a', 'b'), iif(' 0', 'a', 'b'), iif('-1', 'a', 'b')
+SELECT instr('abc', 'abc'), instr('abc', 'abcd'), instr('éé', 'é')
+SELECT length('aé😀'), substr('aé😀', 2, 1), substr('aé😀', 2, 2)
+SELECT lower('ÉÀ'), upper('éà'), trim('ééabcéé', 'é')
+SELECT max(1, '1', 1.0), min(1, '1', 1.0), max('a', 'A' COLLATE NOCASE)
+SELECT nullif('1', 1.0), nullif(1.0, '1'), nullif(NULL, NULL)
+SELECT replace('aaa', 'aa', 'b'), replace('abcabc', 'c', 'CC')
+SELECT substr('abc', 1, 2), substr('abc', -1, 1), substr('abc', -1, -1)
+SELECT typeof(abs('-1')), typeof(instr('a','a')), typeof(trim('a')), typeof(max(1,2))
+SELECT hex(x'00'), hex(x'0a'), hex(x'ff'), hex(x'00ff')
+SELECT 1e15, 1e14, 1e-4, 1e-5, 1e15 + 0.5, 1e-5 + 1e-6
+SELECT 0.0001 * 10, 0.00001 * 10, 1.0 / 100000.0, 1.0 / 1000000.0
+SELECT -0.0 = 0.0, 0.0 = -0.0, 1.0 / 0.0 = 1e400
+SELECT 1 AND 1, 1 AND 0, 0 AND 1, 0 AND 0, 2 AND 3
+SELECT '1' AND '2', 'abc' AND 1, x'01' AND 1, 1.5 AND 1
+SELECT 1 OR 0, 0 OR 1, 0 OR 0, 1 OR 1, '0' OR 'abc'
+SELECT NULL AND 0, NULL AND 1, 0 AND NULL, 1 AND NULL
+SELECT NULL OR 0, NULL OR 1, 0 OR NULL, 1 OR NULL
+SELECT NULL AND NULL, NULL OR NULL, typeof(NULL AND 0), typeof(NULL OR 1)
+SELECT 1 AND 2 OR 3, NOT (1 AND 0), NOT (NULL AND 1)
+SELECT substring('abcdef', 2), substring('éa', 2), substring(NULL, 1), substring('a', NULL)
+SELECT typeof(substring('abc', 2)), substring(x'010203', 2, 2), hex(substring(x'010203', 2, 2))
