@@ -292,7 +292,7 @@ private fn commandAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wro
     if isKey(ts, at, "UPDATE"):
         return updateAt(ts, at + 1)
     if areKeys(ts, at, "DELETE", "FROM"):
-        table = try name(ts, at + 2)
+        table = try owned(ts, at + 2)
         where = try exprBehind(ts, table.next, "WHERE", deepest)
         return Ok(Got(Delete(table.value, where.value), where.next))
     if isKey(ts, at, "CREATE"):
@@ -412,6 +412,21 @@ private fn oneShown(ts: List[words.Token], at: int, deep: int) -> r: Result[Got[
     called = try alias(ts, value.next)
     return Ok(Got(Item(value.value, called.value), called.next))
 
+# A name of a table, a column or anything else.
+private fn name(ts: List[words.Token], at: int) -> r: Result[Got[Bytes], Wrong]:
+    ensure r is Err or r.value.next == at + 1 <= len(ts)
+    if at < 0 or at >= len(ts):
+        return Err(Wrong(at))
+    match ts[at].word:
+        case Bare(text):
+            return Err(Wrong(at)) if isReserved(text) else Ok(Got(text, at + 1))
+        case Quoted(text):
+            return Ok(Got(text, at + 1))
+        case Text(value):
+            return Ok(Got(value, at + 1))
+        case _:
+            return Err(Wrong(at))
+
 # The name that a table or a column gets by AS, or just by standing behind it.
 private fn alias(ts: List[words.Token], at: int) -> r: Result[Got[Option[Bytes]], Wrong]:
     ensure r is Err or at <= r.value.next and (r.value.next <= len(ts) or r.value.next == at)
@@ -444,25 +459,12 @@ private fn sourcesBehind(
     require 0 <= at <= len(ts)
     if not isKey(ts, at, "FROM"):
         return Ok(Got([], at))
-    first = try source(ts, at + 1, Comma, deep)
-    rest = try joined(ts, first.next, deep)
-    return Ok(Got([first.value] + rest.value, rest.next))
-
-private fn source(
-    ts: List[words.Token], at: int, kind: JoinKind, deep: int
-) -> r: Result[Got[Source], Wrong]:
-    decreases len(ts) - at, 1
-    ensure r is Err or at < r.value.next <= len(ts)
-    require 0 <= at <= len(ts)
-    from = try fromAt(ts, at, deep)
+    # Nothing stands before the first source that ON or USING could join it to.
+    from = try fromAt(ts, at + 1, deep)
     called = try alias(ts, from.next)
-    if isKey(ts, called.next, "USING"):
-        open = try sign(ts, called.next + 1, "(")
-        using = try names(ts, open.next)
-        end = try sign(ts, using.next, ")")
-        return Ok(Got(Source(from.value, called.value, kind, None, using.value), end.next))
-    on = try exprBehind(ts, called.next, "ON", deep)
-    return Ok(Got(Source(from.value, called.value, kind, on.value, []), on.next))
+    rest = try joined(ts, called.next, deep)
+    first = Source(from.value, called.value, Comma, None, [])
+    return Ok(Got([first] + rest.value, rest.next))
 
 private fn fromAt(ts: List[words.Token], at: int, deep: int) -> r: Result[Got[From], Wrong]:
     decreases len(ts) - at, 0
@@ -472,19 +474,8 @@ private fn fromAt(ts: List[words.Token], at: int, deep: int) -> r: Result[Got[Fr
         query = try queryAt(ts, at + 1, deep)
         end = try sign(ts, query.next, ")")
         return Ok(Got(Below(query.value), end.next))
-    table = try name(ts, at)
+    table = try owned(ts, at)
     return Ok(Got(Table(table.value), table.next))
-
-# Names with commas between them.
-private fn names(ts: List[words.Token], at: int) -> r: Result[Got[List[Bytes]], Wrong]:
-    decreases len(ts) - at
-    ensure r is Err or at < r.value.next <= len(ts)
-    require 0 <= at <= len(ts)
-    first = try name(ts, at)
-    if not isSign(ts, first.next, ","):
-        return Ok(Got([first.value], first.next))
-    rest = try names(ts, first.next + 1)
-    return Ok(Got([first.value] + rest.value, rest.next))
 
 private fn joined(ts: List[words.Token], at: int, deep: int) -> r: Result[Got[List[Source]], Wrong]:
     decreases len(ts) - at, 1
@@ -511,6 +502,33 @@ private fn joint(ts: List[words.Token], at: int) -> r: Option[Joint]:
     return Some(Joint(LeftJoin, 3))
         if areKeys(ts, at, "LEFT", "OUTER") and isKey(ts, at + 2, "JOIN")
         else None
+
+private fn source(
+    ts: List[words.Token], at: int, kind: JoinKind, deep: int
+) -> r: Result[Got[Source], Wrong]:
+    decreases len(ts) - at, 1
+    ensure r is Err or at < r.value.next <= len(ts)
+    require 0 <= at <= len(ts)
+    from = try fromAt(ts, at, deep)
+    called = try alias(ts, from.next)
+    if isKey(ts, called.next, "USING"):
+        open = try sign(ts, called.next + 1, "(")
+        using = try names(ts, open.next)
+        end = try sign(ts, using.next, ")")
+        return Ok(Got(Source(from.value, called.value, kind, None, using.value), end.next))
+    on = try exprBehind(ts, called.next, "ON", deep)
+    return Ok(Got(Source(from.value, called.value, kind, on.value, []), on.next))
+
+# Names with commas between them.
+private fn names(ts: List[words.Token], at: int) -> r: Result[Got[List[Bytes]], Wrong]:
+    decreases len(ts) - at
+    ensure r is Err or at < r.value.next <= len(ts)
+    require 0 <= at <= len(ts)
+    first = try name(ts, at)
+    if not isSign(ts, first.next, ","):
+        return Ok(Got([first.value], first.next))
+    rest = try names(ts, first.next + 1)
+    return Ok(Got([first.value] + rest.value, rest.next))
 
 # Expressions with commas between them.
 private fn exprs(ts: List[words.Token], at: int, deep: int) -> r: Result[Got[List[Expr]], Wrong]:
@@ -672,6 +690,8 @@ private fn worded(ts: List[words.Token], at: int, deep: int) -> r: Result[Got[Ex
     if isSign(ts, at + 2, ")"):
         return Ok(Got(Call(called.value, [], false, false), at + 3))
     distinct = isKey(ts, at + 2, "DISTINCT")
+    if distinct and isSign(ts, at + 3, ")"):
+        return Ok(Got(Call(called.value, [], true, false), at + 4))
     args = try exprs(ts, at + 3 if distinct else at + 2, deep)
     end = try sign(ts, args.next, ")")
     return Ok(Got(Call(called.value, args.value, distinct, false), end.next))
@@ -911,7 +931,7 @@ private fn conflictNamed(ts: List[words.Token], at: int) -> r: Result[Got[Confli
 private fn insertAt(ts: List[words.Token], at: int, how: Conflict) -> Result[Got[Command], Wrong]:
     require 0 <= at <= len(ts)
     into = try key(ts, at, "INTO")
-    table = try name(ts, into.next)
+    table = try owned(ts, into.next)
     columns = try nameList(ts, table.next)
     if areKeys(ts, columns.next, "DEFAULT", "VALUES"):
         return Ok(Got(Insert(how, table.value, columns.value, None), columns.next + 2))
@@ -931,7 +951,7 @@ private fn nameList(ts: List[words.Token], at: int) -> r: Result[Got[List[Bytes]
 private fn updateAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
     require 0 <= at <= len(ts)
     how = try orConflict(ts, at)
-    table = try name(ts, how.next)
+    table = try owned(ts, how.next)
     set_ = try key(ts, table.next, "SET")
     changes = try settings(ts, set_.next)
     where = try exprBehind(ts, changes.next, "WHERE", deepest)
@@ -953,20 +973,13 @@ private fn areKeys(ts: List[words.Token], at: int, first: Bytes, second: Bytes) 
     ensure not result or 0 <= at and at + 1 < len(ts)
     return isKey(ts, at, first) and isKey(ts, at + 1, second)
 
-# A name of a table, a column or anything else.
-private fn name(ts: List[words.Token], at: int) -> r: Result[Got[Bytes], Wrong]:
-    ensure r is Err or r.value.next == at + 1 <= len(ts)
-    if at < 0 or at >= len(ts):
-        return Err(Wrong(at))
-    match ts[at].word:
-        case Bare(text):
-            return Err(Wrong(at)) if isReserved(text) else Ok(Got(text, at + 1))
-        case Quoted(text):
-            return Ok(Got(text, at + 1))
-        case Text(value):
-            return Ok(Got(value, at + 1))
-        case _:
-            return Err(Wrong(at))
+# The name of a table, index or view, before which "main." may stand.
+private fn owned(ts: List[words.Token], at: int) -> r: Result[Got[Bytes], Wrong]:
+    ensure r is Err or at < r.value.next <= len(ts)
+    first = try name(ts, at)
+    return name(ts, first.next + 1)
+        if isKey(ts, at, "MAIN") and isSign(ts, first.next, ".")
+        else Ok(first)
 
 # An expression behind a keyword, or None if the keyword is not there.
 private fn exprBehind(
@@ -992,7 +1005,7 @@ private fn createAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wron
 
 private fn tableAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
     require 0 <= at <= len(ts)
-    unless = condition(ts, at, true)
+    unless = try condition(ts, at, true)
     called = try owned(ts, unless.next)
     open = try sign(ts, called.next, "(")
     columns = try columnDefs(ts, open.next)
@@ -1013,23 +1026,16 @@ private fn tableAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong
         )
     )
 
-# IF NOT EXISTS or IF EXISTS. The value says whether it is there.
-private fn condition(ts: List[words.Token], at: int, not_: bool) -> r: Got[bool]:
-    ensure at <= r.next and (r.next <= len(ts) or r.next == at)
+# IF NOT EXISTS or IF EXISTS. The value says whether it is there. Nothing can be
+# called IF here, unless quotes stand around it.
+private fn condition(ts: List[words.Token], at: int, not_: bool) -> r: Result[Got[bool], Wrong]:
+    ensure r is Err or at <= r.value.next and (r.value.next <= len(ts) or r.value.next == at)
     if not isKey(ts, at, "IF"):
-        return Got(false, at)
-    exists = at + 2 if not_ and isKey(ts, at + 1, "NOT") else at + 1
-    if not isKey(ts, exists, "EXISTS") or not_ and exists == at + 1:
-        return Got(false, at)
-    return Got(true, exists + 1)
-
-# The name of a table, index or view, before which "main." may stand.
-private fn owned(ts: List[words.Token], at: int) -> r: Result[Got[Bytes], Wrong]:
-    ensure r is Err or at < r.value.next <= len(ts)
-    first = try name(ts, at)
-    return name(ts, first.next + 1)
-        if isKey(ts, at, "MAIN") and isSign(ts, first.next, ".")
-        else Ok(first)
+        return Ok(Got(false, at))
+    if not_:
+        no = try key(ts, at + 1, "NOT")
+        return key(ts, no.next, "EXISTS")
+    return key(ts, at + 1, "EXISTS")
 
 private fn columnDefs(ts: List[words.Token], at: int) -> r: Result[Got[List[ColumnDef]], Wrong]:
     decreases len(ts) - at
@@ -1267,7 +1273,7 @@ private fn optionsAt(
 
 private fn indexAt(ts: List[words.Token], at: int, unique: bool) -> Result[Got[Command], Wrong]:
     require 0 <= at <= len(ts)
-    unless = condition(ts, at, true)
+    unless = try condition(ts, at, true)
     called = try owned(ts, unless.next)
     on = try key(ts, called.next, "ON")
     table = try name(ts, on.next)
@@ -1284,7 +1290,7 @@ private fn indexAt(ts: List[words.Token], at: int, unique: bool) -> Result[Got[C
 
 private fn viewAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
     require 0 <= at <= len(ts)
-    unless = condition(ts, at, true)
+    unless = try condition(ts, at, true)
     called = try owned(ts, unless.next)
     columns = try nameList(ts, called.next)
     as_ = try key(ts, columns.next, "AS")
@@ -1307,7 +1313,7 @@ private fn dropAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]
         else OfView
         if isKey(ts, at, "VIEW")
         else OfTrigger
-    there = condition(ts, at + 1, false)
+    there = try condition(ts, at + 1, false)
     called = try owned(ts, there.next)
     return Ok(Got(Drop(kind, called.value, there.value), called.next))
 

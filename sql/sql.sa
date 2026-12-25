@@ -142,7 +142,7 @@ impl commandAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
     if isKey(ts, at, "UPDATE"):
         return updateAt(ts, at + 1)
     if areKeys(ts, at, "DELETE", "FROM"):
-        table = try name(ts, at + 2)
+        table = try owned(ts, at + 2)
         where = try exprBehind(ts, table.next, "WHERE", deepest)
         return Ok(Got(Delete(table.value.clone(), where.value.clone()), where.next))
     if isKey(ts, at, "CREATE"):
@@ -371,6 +371,21 @@ impl oneShown(ts: List[words.Token], at: int, deep: int) -> Result[Got[Shown], W
     called = try alias(ts, value.next)
     return Ok(Got(Item(value.value.clone(), called.value.clone()), called.next))
 
+impl name(ts: List[words.Token], at: int) -> Result[Got[Bytes], Wrong]:
+    if at < 0 or at >= len(ts):
+        return Err(Wrong(at))
+    match ts[at].word:
+        case Bare(text):
+            if isReserved(text):
+                return Err(Wrong(at))
+            return Ok(Got(text.own(), at + 1))
+        case Quoted(text):
+            return Ok(Got(text.own(), at + 1))
+        case Text(value):
+            return Ok(Got(value.own(), at + 1))
+        case _:
+            return Err(Wrong(at))
+
 impl alias(ts: List[words.Token], at: int) -> Result[Got[Option[Bytes]], Wrong]:
     if isKey(ts, at, "AS"):
         given = try name(ts, at + 1)
@@ -387,17 +402,77 @@ impl sourcesBehind(ts: List[words.Token], at: int, deep: int) -> Result[Got[List
     decreases len(ts) - at, 1
     if not isKey(ts, at, "FROM"):
         return Ok(Got([], at))
-    first = try source(ts, at + 1, Comma, deep)
-    rest = try joined(ts, first.next, deep)
+    from = try fromAt(ts, at + 1, deep)
+    called = try alias(ts, from.next)
+    rest = try joined(ts, called.next, deep)
+    first = Source(from.value.clone(), called.value.clone(), Comma, None, [])
     proof:
-        fval = first.value
+        fval = first
         rval = rest.value
     mut out: List[Source] = []
-    out.push(first.value.clone())
+    out.push(first)
     out.append(rest.value.clone())
     proof:
         assert out == [fval] + rval
     return Ok(Got(out, rest.next))
+
+impl fromAt(ts: List[words.Token], at: int, deep: int) -> Result[Got[From], Wrong]:
+    decreases len(ts) - at, 0
+    if isSign(ts, at, "("):
+        query = try queryAt(ts, at + 1, deep)
+        end = try sign(ts, query.next, ")")
+        return Ok(Got(Below(query.value.clone()), end.next))
+    table = try owned(ts, at)
+    return Ok(Got(Table(table.value.clone()), table.next))
+
+impl joined(ts: List[words.Token], at: int, deep: int) -> Result[Got[List[Source]], Wrong]:
+    decreases len(ts) - at, 1
+    mut out: List[Source] = []
+    mut from = at
+    while true:
+        invariant 0 <= at and at <= from and from <= len(ts)
+        invariant joined(ts, at, deep) is Err
+                and joined(ts, from, deep) is Err
+                and joined(ts, at, deep).why == joined(ts, from, deep).why
+            or joined(ts, at, deep) is Ok
+                and joined(ts, from, deep) is Ok
+                and joined(ts, at, deep).value.value == out + joined(ts, from, deep).value.value
+                and joined(ts, at, deep).value.next == joined(ts, from, deep).value.next
+        decreases len(ts) - from
+        how = joint(ts, from)
+        if how is None:
+            assert joined(ts, from, deep) == Ok(Got([], from))
+            assert joined(ts, at, deep) is Ok
+            assert joined(ts, at, deep).value.value == out
+            assert joined(ts, at, deep).value.next == from
+            return Ok(Got(out, from))
+        match source(ts, from + how.value.words, how.value.kind, deep):
+            case Err(why):
+                assert joined(ts, from, deep) == Err(why)
+                assert joined(ts, at, deep) is Err and joined(ts, at, deep).why == why
+                return Err(why)
+            case Ok(first):
+                match take first:
+                    case Got(value, next):
+                        proof:
+                            before = out
+                            item = value
+                            after = joined(ts, next, deep)
+                            assert joined(ts, from, deep) is Err
+                                    and after is Err
+                                    and joined(ts, from, deep).why == after.why
+                                or joined(ts, from, deep) is Ok
+                                    and after is Ok
+                                    and joined(ts, from, deep).value.value
+                                        == [item] + after.value.value
+                                    and joined(ts, from, deep).value.next == after.value.next
+                            assert after is Err
+                                or before + ([item] + after.value.value)
+                                    == before + [item] + after.value.value
+                        out.push(value)
+                        proof:
+                            assert out == before + [item]
+                        from = next
 
 impl source(
     ts: List[words.Token], at: int, kind: JoinKind, deep: int
@@ -419,15 +494,6 @@ impl source(
     return Ok(
         Got(Source(from.value.clone(), called.value.clone(), kind, on.value.clone(), []), on.next)
     )
-
-impl fromAt(ts: List[words.Token], at: int, deep: int) -> Result[Got[From], Wrong]:
-    decreases len(ts) - at, 0
-    if isSign(ts, at, "("):
-        query = try queryAt(ts, at + 1, deep)
-        end = try sign(ts, query.next, ")")
-        return Ok(Got(Below(query.value.clone()), end.next))
-    table = try name(ts, at)
-    return Ok(Got(Table(table.value.clone()), table.next))
 
 impl names(ts: List[words.Token], at: int) -> Result[Got[List[Bytes]], Wrong]:
     decreases len(ts) - at
@@ -481,55 +547,6 @@ impl names(ts: List[words.Token], at: int) -> Result[Got[List[Bytes]], Wrong]:
                         proof:
                             assert out == before + [item]
                         from = next + 1
-
-impl joined(ts: List[words.Token], at: int, deep: int) -> Result[Got[List[Source]], Wrong]:
-    decreases len(ts) - at, 1
-    mut out: List[Source] = []
-    mut from = at
-    while true:
-        invariant 0 <= at and at <= from and from <= len(ts)
-        invariant joined(ts, at, deep) is Err
-                and joined(ts, from, deep) is Err
-                and joined(ts, at, deep).why == joined(ts, from, deep).why
-            or joined(ts, at, deep) is Ok
-                and joined(ts, from, deep) is Ok
-                and joined(ts, at, deep).value.value == out + joined(ts, from, deep).value.value
-                and joined(ts, at, deep).value.next == joined(ts, from, deep).value.next
-        decreases len(ts) - from
-        how = joint(ts, from)
-        if how is None:
-            assert joined(ts, from, deep) == Ok(Got([], from))
-            assert joined(ts, at, deep) is Ok
-            assert joined(ts, at, deep).value.value == out
-            assert joined(ts, at, deep).value.next == from
-            return Ok(Got(out, from))
-        match source(ts, from + how.value.words, how.value.kind, deep):
-            case Err(why):
-                assert joined(ts, from, deep) == Err(why)
-                assert joined(ts, at, deep) is Err and joined(ts, at, deep).why == why
-                return Err(why)
-            case Ok(first):
-                match take first:
-                    case Got(value, next):
-                        proof:
-                            before = out
-                            item = value
-                            after = joined(ts, next, deep)
-                            assert joined(ts, from, deep) is Err
-                                    and after is Err
-                                    and joined(ts, from, deep).why == after.why
-                                or joined(ts, from, deep) is Ok
-                                    and after is Ok
-                                    and joined(ts, from, deep).value.value
-                                        == [item] + after.value.value
-                                    and joined(ts, from, deep).value.next == after.value.next
-                            assert after is Err
-                                or before + ([item] + after.value.value)
-                                    == before + [item] + after.value.value
-                        out.push(value)
-                        proof:
-                            assert out == before + [item]
-                        from = next
 
 impl exprs(ts: List[words.Token], at: int, deep: int) -> Result[Got[List[Expr]], Wrong]:
     decreases len(ts) - at, 4
@@ -802,6 +819,8 @@ impl worded(ts: List[words.Token], at: int, deep: int) -> Result[Got[Expr], Wron
     if isSign(ts, at + 2, ")"):
         return Ok(Got(Call(called.value.clone(), [], false, false), at + 3))
     distinct = isKey(ts, at + 2, "DISTINCT")
+    if distinct and isSign(ts, at + 3, ")"):
+        return Ok(Got(Call(called.value.clone(), [], true, false), at + 4))
     args = try exprs(ts, at + 3 if distinct else at + 2, deep)
     end = try sign(ts, args.next, ")")
     return Ok(Got(Call(called.value.clone(), args.value.clone(), distinct, false), end.next))
@@ -1011,7 +1030,7 @@ impl conflictNamed(ts: List[words.Token], at: int) -> Result[Got[Conflict], Wron
 
 impl insertAt(ts: List[words.Token], at: int, how: Conflict) -> Result[Got[Command], Wrong]:
     into = try key(ts, at, "INTO")
-    table = try name(ts, into.next)
+    table = try owned(ts, into.next)
     columns = try nameList(ts, table.next)
     if areKeys(ts, columns.next, "DEFAULT", "VALUES"):
         return Ok(
@@ -1034,7 +1053,7 @@ impl nameList(ts: List[words.Token], at: int) -> Result[Got[List[Bytes]], Wrong]
 
 impl updateAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
     how = try orConflict(ts, at)
-    table = try name(ts, how.next)
+    table = try owned(ts, how.next)
     set_ = try key(ts, table.next, "SET")
     changes = try settings(ts, set_.next)
     where = try exprBehind(ts, changes.next, "WHERE", deepest)
@@ -1100,21 +1119,6 @@ impl areKeys(ts: List[words.Token], at: int, first: Bytes, second: Bytes) -> boo
         return true
     return false
 
-impl name(ts: List[words.Token], at: int) -> Result[Got[Bytes], Wrong]:
-    if at < 0 or at >= len(ts):
-        return Err(Wrong(at))
-    match ts[at].word:
-        case Bare(text):
-            if isReserved(text):
-                return Err(Wrong(at))
-            return Ok(Got(text.own(), at + 1))
-        case Quoted(text):
-            return Ok(Got(text.own(), at + 1))
-        case Text(value):
-            return Ok(Got(value.own(), at + 1))
-        case _:
-            return Err(Wrong(at))
-
 impl exprBehind(
     ts: List[words.Token], at: int, word: Bytes, deep: int
 ) -> Result[Got[Option[Expr]], Wrong]:
@@ -1125,7 +1129,7 @@ impl exprBehind(
     return Ok(Got(Some(value.value.clone()), value.next))
 
 impl tableAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
-    unless = condition(ts, at, true)
+    unless = try condition(ts, at, true)
     called = try owned(ts, unless.next)
     open = try sign(ts, called.next, "(")
     columns = try columnDefs(ts, open.next)
@@ -1265,14 +1269,7 @@ impl afterLabel(ts: List[words.Token], at: int) -> Result[Got[bool], Wrong]:
 
 impl ruleAt(ts: List[words.Token], at: int) -> Result[Got[Option[Rule]], Wrong]:
     if areKeys(ts, at, "PRIMARY", "KEY"):
-        pos = at + 2
-        mut down = Got(false, pos)
-        if isKey(ts, pos, "DESC"):
-            down = Got(true, pos + 1)
-        elif isKey(ts, pos, "ASC"):
-            down = Got(false, pos + 1)
-        proof:
-            assert down == direction(ts, pos)
+        down = direction(ts, at + 2)
         how = try onConflict(ts, down.next)
         auto = isKey(ts, how.next, "AUTOINCREMENT")
         mut after = how.next
@@ -1505,7 +1502,7 @@ impl optionsAt(ts: List[words.Token], at: int, had: Options) -> Result[Got[Optio
     return optionsAt(ts, end + 1, now)
 
 impl indexAt(ts: List[words.Token], at: int, unique: bool) -> Result[Got[Command], Wrong]:
-    unless = condition(ts, at, true)
+    unless = try condition(ts, at, true)
     called = try owned(ts, unless.next)
     on = try key(ts, called.next, "ON")
     table = try name(ts, on.next)
@@ -1528,7 +1525,7 @@ impl indexAt(ts: List[words.Token], at: int, unique: bool) -> Result[Got[Command
     )
 
 impl viewAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
-    unless = condition(ts, at, true)
+    unless = try condition(ts, at, true)
     called = try owned(ts, unless.next)
     columns = try nameList(ts, called.next)
     as_ = try key(ts, columns.next, "AS")
@@ -1557,7 +1554,7 @@ impl dropAt(ts: List[words.Token], at: int) -> Result[Got[Command], Wrong]:
         else OfView
         if isKey(ts, at, "VIEW")
         else OfTrigger
-    there = condition(ts, at + 1, false)
+    there = try condition(ts, at + 1, false)
     called = try owned(ts, there.next)
     return Ok(Got(Drop(kind, called.value.clone(), there.value), called.next))
 
