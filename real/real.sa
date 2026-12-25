@@ -1,0 +1,527 @@
+use std.math.big
+use std.math.bits
+use std.strconv
+
+impl worth(x: float) -> big.Int:
+    return worthBig(x)
+
+fn worthBig(x: float) -> big.Int:
+    ensure result == worth(x)
+    word: u64 = float.bits(x)
+    proof:
+        assert 0 <= word and word < 0x10000000000000000
+    size: u64 = word % 0x8000000000000000
+    proof:
+        assert size <= 0x7fffffffffffffff
+    small: int = size
+    proof:
+        assert small == word % 0x8000000000000000
+        assert 0 <= small and small < 0x8000000000000000
+    mut res = sizeOfBig(small)
+    proof:
+        assert res == sizeOf(small)
+    if word >= 0x8000000000000000:
+        res.negate()
+        proof:
+            assert res == -sizeOf(small)
+    return res
+
+fn sizeOfBig(word: int) -> big.Int:
+    require 0 <= word and word < 0x8000000000000000
+    ensure result == sizeOf(word)
+    part = 0x10000000000000
+    power = word // part
+    if power == 0:
+        return big.Int.of(word % part)
+    base = word % part + part
+    m = big.Int.of(base)
+    proof:
+        assert 0 <= power - 1 and power - 1 <= 2046
+    mut shifted = m.clone()
+    shifted.shiftLeft(power - 1)
+    proof:
+        assert shifted == base * bits.two(power - 1)
+        assert sizeOf(word) == (word % part + part) * bits.two(power - 1)
+    return shifted
+
+impl worthOfWhole(n: int) -> big.Int:
+    mut b = big.Int.of(n)
+    b.shiftLeft(1074)
+    return b
+
+impl nearest(digits: Bytes, power: int) -> float:
+    mut n = big.Int.of(0)
+    mut i = 0
+    proof:
+        assert all(0 <= b < 256 for b in digits)
+        assert n == strconv.numberFirst(digits, 0)
+        numberFirstFits(digits, 0)
+    while i < len(digits):
+        invariant 0 <= i and i <= len(digits)
+        invariant n == strconv.numberFirst(digits, i)
+        invariant -bits.two(3000) < n and n < bits.two(3000)
+        decreases len(digits) - i
+        d = digits[i] - '0'
+        n.scale(10, 0)
+        n.add(big.Int.of(d))
+        i += 1
+        proof:
+            assert strconv.numberFirst(digits, i)
+                == strconv.numberFirst(digits, i - 1) * 10 + digits[i - 1] - '0'
+            numberFirstFits(digits, i)
+    proof:
+        assert n == strconv.numberFirst(digits, len(digits))
+        assert strconv.number(digits) == strconv.numberFirst(digits, len(digits))
+    if n.sign() <= 0:
+        proof:
+            assert n <= 0
+            assert nearestTo(n, power) == 0.0
+        return 0.0
+    proof:
+        assert 0 < n and n < bits.two(3000)
+        assert nearestTo(n, power) == nearestTo(strconv.number(digits), power)
+    return nearestBig(n, power)
+
+fn nearestBig(n: big.Int, power: int) -> float:
+    require 0 <= n and n < bits.two(3000)
+    ensure result == nearestTo(n, power)
+    if n.sign() == 0:
+        return 0.0
+    start = n.clone()
+    pn = placesBig(start)
+    proof:
+        assert pn == places(n)
+        assert 1 <= pn and pn <= 3000
+    if power < -400 - pn:
+        proof:
+            assert places(n) + power < -400
+        return 0.0
+    if power > 400 - pn:
+        proof:
+            assert places(n) + power > 400
+        return float.ofBits(endless)
+    if power >= 0:
+        proof:
+            assert 0 <= power and power <= 4000
+            assert start == n
+        mul = tenBig(power)
+        top = big.product(start, mul)
+        bottom = big.Int.of(1)
+        proof:
+            assert top == start * mul
+            assert top == n * ten(power)
+            assert bottom == 1
+            assert top > 0
+        bitsValue = nearestBitsBig(top, bottom)
+        proof:
+            assert bitsValue == nearestBits(n * ten(power), 1)
+        return float.ofBits(bitsValue)
+    proof:
+        assert 0 < -power and -power <= 4000
+        assert start == n
+    top = start
+    bottom = tenBig(-power)
+    proof:
+        assert bottom == ten(-power)
+        assert top > 0 and bottom > 0
+    bitsValue = nearestBitsBig(top, bottom)
+    proof:
+        assert bitsValue == nearestBits(n, ten(-power))
+    return float.ofBits(bitsValue)
+
+fn placesBig(n: big.Int) -> int:
+    require 0 <= n and n < bits.two(3000)
+    ensure result == places(n)
+    ensure 1 <= result and result <= 3000
+    ten = big.Int.of(10)
+    if n.before(ten):
+        proof:
+            assert n >= 0 and n < 10
+            assert places(n) == 1
+        return 1
+    mut x = n.clone()
+    mut count = 0
+    proof:
+        assert 0 <= x and x == n
+        assert places(n) == count + places(x)
+    while not x.before(ten):
+        invariant 0 <= x and x >= 1
+        invariant 0 <= count and count < 3000
+        invariant x * bits.two(count) <= n
+        invariant places(n) == count + places(x)
+        decreases x
+        proof:
+            assert x >= 10
+            assert places(x) == 1 + places(x // 10)
+        d = big.divide(x, ten)
+        proof:
+            bits.divided(x, 10, d.quotient, d.rest)
+            assert d.quotient == x // 10
+            assert 0 <= d.rest and d.rest < 10
+            assert d.quotient >= 1
+            assert d.quotient * 2 <= x
+            bits.twoAdds(count, 1)
+            assert d.quotient * bits.two(count + 1) <= x * bits.two(count)
+            assert d.quotient * bits.two(count + 1) <= n
+            assert d.quotient < bits.two(3000):
+                if d.quotient >= bits.two(3000):
+                    assert bits.two(count + 1) >= 1
+                    assert d.quotient * bits.two(count + 1) >= bits.two(3000)
+                    assert n >= bits.two(3000)
+                    assert false
+            assert count + 1 < 3000:
+                if count + 1 >= 3000:
+                    twoStrict(3000, count + 1)
+                    assert bits.two(3000) <= bits.two(count + 1)
+                    assert d.quotient * bits.two(count + 1) >= bits.two(3000)
+                    assert n >= bits.two(3000)
+                    assert false
+        x = d.quotient.clone()
+        count += 1
+        proof:
+            assert places(n) == count + places(x)
+    proof:
+        assert x >= 1 and x < 10
+        assert places(x) == 1
+        assert places(n) == count + 1
+        assert count + 1 <= 3000
+    return count + 1
+
+fn tenBig(n: int) -> big.Int:
+    require 0 <= n <= 4000
+    ensure result == ten(n)
+    mut x = big.Int.of(1)
+    mut i = 0
+    while i < n:
+        invariant 0 <= i and i <= n
+        invariant x == ten(i)
+        decreases n - i
+        proof:
+            tenNext(i)
+        x.scale(10, 0)
+        proof:
+            assert x == 10 * ten(i)
+            assert ten(i + 1) == 10 * ten(i)
+        i += 1
+    return x
+
+fn nearestBitsBig(top: big.Int, bottom: big.Int) -> int:
+    require 0 < top and 0 < bottom
+    ensure result == nearestBits(top, bottom)
+    guess = halvingsBig(top) - halvingsBig(bottom)
+    if guess > 1100:
+        proof:
+            nearestBitsEndless(top, bottom, guess)
+        return endless
+    if guess < -1100:
+        proof:
+            nearestBitsZero(top, bottom, guess)
+        return 0
+    mut leading = guess
+    if not isAtLeastBig(top, bottom, guess):
+        leading = guess - 1
+    power = leading if leading >= -1022 else -1022
+    proof:
+        assert -4000 <= power and power <= 4000
+    shift = 52 - power
+    mut n = big.Int.of(0)
+    if shift >= 0:
+        mut scaled = top.clone()
+        scaled.shiftLeft(shift)
+        n = halfToEvenBig(scaled, bottom)
+        proof:
+            assert scaled == top * bits.two(shift)
+    else:
+        mut scaled = bottom.clone()
+        scaled.shiftLeft(-shift)
+        n = halfToEvenBig(top, scaled)
+        proof:
+            assert scaled == bottom * bits.two(-shift)
+    mut found = big.product(big.Int.of(power + 1022), big.Int.of(0x10000000000000))
+    found.add(n)
+    proof:
+        assert found == (power + 1022) * 0x10000000000000 + n
+    if found.sign() < 0:
+        return 0
+    endlessBig = big.Int.of(endless)
+    if not found.before(endlessBig):
+        return endless
+    match found.value():
+        case Some(v):
+            return v
+        case None:
+            proof:
+                assert false
+            return 0
+
+fn halvingsBig(a: big.Int) -> int:
+    require 0 <= a
+    ensure result == halvings(a)
+    if a.sign() <= 0:
+        proof:
+            assert a == 0
+        return 0
+    width = a.bits()
+    proof:
+        assert a > 0
+        assert 0 <= width
+        assert a < 1 << width
+        assert 1 << width <= 2 * a
+        halvingsIsBits(a, width)
+        assert width >= 1
+    return width - 1
+
+fn isAtLeastBig(top: big.Int, bottom: big.Int, power: int) -> bool:
+    require 0 <= top and 0 < bottom and -4000 <= power <= 4000
+    ensure result == isAtLeast(top, bottom, power)
+    if power >= 0:
+        mut low = bottom.clone()
+        low.shiftLeft(power)
+        proof:
+            assert low == bottom * bits.two(power)
+            assert not top.before(low) == (top >= low)
+        return not top.before(low)
+    mut high = top.clone()
+    high.shiftLeft(-power)
+    proof:
+        assert high == top * bits.two(-power)
+        assert not high.before(bottom) == (high >= bottom)
+    return not high.before(bottom)
+
+fn halfToEvenBig(top: big.Int, bottom: big.Int) -> big.Int:
+    require 0 <= top and 0 < bottom
+    ensure result == halfToEven(top, bottom)
+    d = big.divide(top, bottom)
+    proof:
+        bits.divided(top, bottom, d.quotient, d.rest)
+        assert d.rest >= 0 and d.rest < bottom
+    two = big.Int.of(2)
+    one = big.Int.of(1)
+    mut twice = big.product(d.rest, two)
+    proof:
+        assert twice == 2 * (top % bottom)
+        assert d.quotient == top // bottom
+    mut q = d.quotient.clone()
+    if twice.before(bottom):
+        proof:
+            assert q == top // bottom
+            assert not (twice > bottom or twice == bottom and q % 2 == 1)
+            assert halfToEven(top, bottom) == q
+        return q
+    if bottom.before(twice):
+        q.add(one)
+        proof:
+            assert twice > bottom
+            assert q == top // bottom + 1
+            assert halfToEven(top, bottom) == q
+        return q
+    proof:
+        assert twice == bottom
+    if q.bit(0):
+        proof:
+            assert q == top // bottom
+            bits.bothLow(q, 1)
+            assert bits.two(1) == 2 and bits.two(0) == 1
+            assert q >> 0 == q
+            assert q % 2 == 1
+        q.add(one)
+        proof:
+            assert q == top // bottom + 1
+            assert halfToEven(top, bottom) == q
+    else:
+        proof:
+            assert q == top // bottom
+            bits.bothLow(q, 1)
+            assert bits.two(1) == 2 and bits.two(0) == 1
+            assert q >> 0 == q
+            assert not (q >> 0 & 1 == 1)
+            assert q & 1 == q % 2
+            assert q % 2 == 0
+            assert halfToEven(top, bottom) == q
+    return q
+
+impl digitsOf(x: float, count: int) -> Digits:
+    top = worthBig(x)
+    proof:
+        assert top == worth(x)
+        assert top != 0
+    mut mag = top.clone()
+    if mag.sign() < 0:
+        mag.negate()
+        proof:
+            assert mag == -worth(x)
+    proof:
+        assert mag == magnitude(worth(x))
+        assert mag > 0
+        worthMagnitudeFits(x)
+        assert mag < bits.two(3000)
+    ptop = placesBig(mag)
+    one = big.Int.of(1)
+    mut bottom = one.clone()
+    bottom.shiftLeft(1074)
+    proof:
+        assert bottom == bits.two(1074)
+        assert bottom > 0
+        twoStrict(1074, 3000)
+        assert bottom < bits.two(3000)
+    pbottom = placesBig(bottom)
+    proof:
+        assert ptop == places(mag)
+        assert pbottom == places(bottom)
+        assert 1 <= ptop and ptop <= 3000
+        assert 1 <= pbottom and pbottom <= 3000
+    guess = ptop - pbottom
+    proof:
+        assert guess == places(mag) - places(bottom)
+        assert -4000 <= guess and guess <= 4000
+    reached = reachesBig(mag, bottom, guess)
+    mut power = guess
+    if not reached:
+        power = guess - 1
+    proof:
+        assert reached == reaches(mag, bottom, guess)
+        assert power == (guess if reaches(mag, bottom, guess) else guess - 1)
+        assert power == places(mag) - places(bottom) and reaches(mag, bottom, power)
+            or power == places(mag) - places(bottom) - 1 and not reaches(mag, bottom, power + 1)
+        assert -4000 <= power and power <= 4000
+    shift = count - 1 - power
+    proof:
+        assert -4000 <= shift and shift <= 4000
+    mut n = big.Int.of(0)
+    if shift >= 0:
+        mul = tenBig(shift)
+        proof:
+            assert mul == ten(shift)
+            assert mag >= 0 and mul >= 1
+        scaled = big.product(mag, mul)
+        proof:
+            assert scaled == mag * mul
+            assert scaled >= 0
+            assert scaled == mag * ten(shift)
+        n = halfUpBig(scaled, bottom)
+        proof:
+            assert n == halfUp(scaled, bottom)
+            assert n == halfUp(mag * ten(shift), bottom)
+    else:
+        proof:
+            assert 0 < -shift and -shift <= 4000
+        mul = tenBig(-shift)
+        proof:
+            assert mul == ten(-shift)
+            assert bottom > 0 and mul >= 1
+        scaled = big.product(bottom, mul)
+        proof:
+            assert scaled == bottom * mul
+            assert scaled > 0
+            assert scaled == bottom * ten(-shift)
+        n = halfUpBig(mag, scaled)
+        proof:
+            assert n == halfUp(mag, scaled)
+            assert n == halfUp(mag, bottom * ten(-shift))
+    tenCount = tenBig(count)
+    proof:
+        assert tenCount == ten(count)
+        halfUpNonnegative(mag * ten(shift), bottom)
+        halfUpNonnegative(mag, bottom * ten(-shift))
+        digitsHalfUpAtMost(mag, bottom, power, count)
+        if shift >= 0:
+            assert n == halfUp(mag * ten(shift), bottom)
+            assert n <= ten(count)
+        else:
+            assert n == halfUp(mag, bottom * ten(-shift))
+            assert n <= ten(count)
+        assert n >= 0
+        assert 0 <= 17 - count
+        tenAdds(count, 17 - count)
+        assert ten(17) == ten(count) * ten(17 - count)
+        assert ten(17 - count) >= 1
+        assert ten(count) <= ten(17)
+        assert ten(17) == 100000000000000000
+        assert n < 0x8000000000000000
+    mut powerOut = power
+    if not n.before(tenCount):
+        powerOut = power + 1
+        proof:
+            assert n >= ten(count)
+            assert powerOut == power + 1
+    else:
+        proof:
+            assert n < ten(count)
+            assert powerOut == power
+    match n.value():
+        case Some(v):
+            proof:
+                assert v == n
+            d = withoutZeros(v)
+            proof:
+                assert d == withoutZeros(n)
+                assert mag == magnitude(worth(x))
+                assert bottom == bits.two(1074)
+                specPower = places(magnitude(worth(x))) - places(bits.two(1074))
+                    if reaches(
+                        magnitude(worth(x)),
+                        bits.two(1074),
+                        places(magnitude(worth(x))) - places(bits.two(1074))
+                    )
+                    else places(magnitude(worth(x))) - places(bits.two(1074)) - 1
+                specShift = count - 1 - specPower
+                specN = halfUp(magnitude(worth(x)) * ten(specShift), bits.two(1074))
+                    if specShift >= 0
+                    else halfUp(magnitude(worth(x)), bits.two(1074) * ten(-specShift))
+                assert ptop == places(magnitude(worth(x)))
+                assert pbottom == places(bits.two(1074))
+                assert guess == places(magnitude(worth(x))) - places(bits.two(1074))
+                assert reaches(mag, bottom, guess)
+                    == reaches(
+                        magnitude(worth(x)),
+                        bits.two(1074),
+                        places(magnitude(worth(x))) - places(bits.two(1074))
+                    )
+                assert power == specPower
+                assert shift == specShift
+                assert n == specN
+                assert powerOut == (specPower + 1 if specN >= ten(count) else specPower)
+                assert Digits(d, powerOut)
+                    == Digits(
+                        withoutZeros(specN), specPower + 1 if specN >= ten(count) else specPower
+                    )
+            return Digits(d, powerOut)
+        case None:
+            proof:
+                assert false
+            return Digits(0, powerOut)
+
+fn reachesBig(top: big.Int, bottom: big.Int, power: int) -> bool:
+    require 0 <= top and 0 < bottom and -4000 <= power <= 4000
+    ensure result == reaches(top, bottom, power)
+    if power >= 0:
+        mul = tenBig(power)
+        low = big.product(bottom, mul)
+        proof:
+            assert low == bottom * ten(power)
+        return not top.before(low)
+    up = tenBig(-power)
+    high = big.product(top, up)
+    proof:
+        assert high == top * ten(-power)
+    return not high.before(bottom)
+
+fn halfUpBig(top: big.Int, bottom: big.Int) -> big.Int:
+    require 0 <= top and 0 < bottom
+    ensure result == halfUp(top, bottom)
+    two = big.Int.of(2)
+    num = big.product(top, two)
+    proof:
+        assert num == 2 * top
+    mut sum = num.clone()
+    sum.add(bottom)
+    den = big.product(bottom, two)
+    proof:
+        assert sum == 2 * top + bottom
+        assert den == 2 * bottom
+    d = big.divide(sum, den)
+    proof:
+        bits.divided(sum, den, d.quotient, d.rest)
+        assert d.quotient == sum // den
+        assert halfUp(top, bottom) == (2 * top + bottom) // (2 * bottom)
+    return d.quotient.clone()

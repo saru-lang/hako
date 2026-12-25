@@ -52,3 +52,4 @@ jobs:
           saru check .
           sh tests/sqlite.sh
           sh tests/sql.sh
+          sh tests/values.sh

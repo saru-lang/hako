@@ -1,0 +1,444 @@
+use functions
+use record
+use sql
+use std.math.big
+use std.strings
+use value
+
+impl of(
+    e: sql.Expr, columns: List[Column], row: List[record.Value]
+) -> Result[record.Value, Problem]:
+    decreases size(e), 1, 0
+    match e:
+        case Null:
+            return Ok(record.Null)
+        case Number(digits):
+            return number(digits)
+        case Text(s):
+            return Ok(record.Text(s.own()))
+        case Blob(s):
+            return Ok(record.Blob(s.own()))
+        case Parameter(_):
+            return Ok(record.Null)
+        case Column(table, name):
+            at = try find(columns, table, name)
+            proof:
+                assert 0 <= at and at < len(row)
+            return Ok(row[at].clone())
+        case Unary(op, a):
+            if op is Minus:
+                match a:
+                    case sql.Number(digits):
+                        if digits == "9223372036854775808":
+                            proof:
+                                assert value.least == -9223372036854775807 - 1
+                            return Ok(record.Integer(-9223372036854775807 - 1))
+                    case _:
+                        pass
+            x = try of(a, columns, row)
+            return Ok(unary(op, x))
+        case Binary(op, a, b):
+            x = try of(a, columns, row)
+            proof:
+                assert of(a, columns, row) is Ok and x == of(a, columns, row).value
+            if op is And:
+                if value.truth(x) == Some(false):
+                    return Ok(record.Integer(0))
+            if op is Or:
+                if value.truth(x) == Some(true):
+                    return Ok(record.Integer(1))
+            y = try of(b, columns, row)
+            proof:
+                assert of(b, columns, row) is Ok and y == of(b, columns, row).value
+            return Ok(binary(op, x, y, shape(a, columns), shape(b, columns)))
+        case IsNull(a, negated):
+            x = try of(a, columns, row)
+            return Ok(value.truthOf((x is Null) != negated))
+        case Between(a, low, high, negated):
+            x = try of(a, columns, row)
+            from = try of(low, columns, row)
+            to = try of(high, columns, row)
+            mine = shape(a, columns)
+            above = compared(sql.AtLeast, x, from, mine, shape(low, columns))
+            below = compared(sql.AtMost, x, to, mine, shape(high, columns))
+            both = joined(true, above, below)
+            if negated:
+                return Ok(unary(sql.Not, both))
+            return Ok(both)
+        case Matches(how, a, pattern, escape, negated):
+            x = try of(a, columns, row)
+            p = try of(pattern, columns, row)
+            if escape is None:
+                return Ok(matched(how, x, p, "", negated))
+            c = try of(escape.value, columns, row)
+            if c is Null:
+                return Ok(record.Null)
+            if not isOneChar(value.textOf(c)):
+                return Err(BadEscape)
+            return Ok(matched(how, x, p, value.textOf(c), negated))
+        case In(a, among, negated):
+            x = try of(a, columns, row)
+            mut items: List[Result[record.Value, Problem]] = []
+            for i in range(len(among)):
+                invariant items == [of(b, columns, row) for b in among[:i]]
+                items.push(of(among[i], columns, row))
+            proof:
+                assert items == [of(b, columns, row) for b in among]
+            match firstProblem(items, 0):
+                case Some(why):
+                    return Err(why)
+                case None:
+                    pass
+            mine = shape(a, columns)
+            mut other: Option[By] = None
+            if len(among) == 1:
+                other = shape(among[0], columns).by
+            found = foundIn(x, items, 0, mine.affinity, chosen(mine.by, other))
+            if negated:
+                return Ok(unary(sql.Not, found))
+            return Ok(found)
+        case InQuery(_, _, _):
+            return Err(NotYet)
+        case Case(_, _, _):
+            return caseOf(e, 0, columns, row)
+        case Cast(a, to):
+            x = try of(a, columns, row)
+            return Ok(value.cast(x, value.affinityOf(to)))
+        case Collate(a, by):
+            if value.collationOf(by) is None:
+                return Err(NoCollation(by.own()))
+            return of(a, columns, row)
+        case Call(name, args, distinct, star):
+            if distinct or star:
+                return Err(NotYet)
+            mut given: List[Result[record.Value, Problem]] = []
+            for i in range(len(args)):
+                invariant given == [of(b, columns, row) for b in args[:i]]
+                given.push(of(args[i], columns, row))
+            proof:
+                assert given == [of(b, columns, row) for b in args]
+            match firstProblem(given, 0):
+                case Some(why):
+                    return Err(why)
+                case None:
+                    pass
+            mut values: List[record.Value] = []
+            for i in range(len(given)):
+                invariant values == [there(v) for v in given[:i]]
+                values.push(there(given[i]))
+            proof:
+                assert values == [there(v) for v in given]
+            return called(name, values, byOf(args, 0, columns))
+        case Exists(_):
+            return Err(NotYet)
+        case Inner(_):
+            return Err(NotYet)
+
+impl number(digits: Bytes) -> Result[record.Value, Problem]:
+    if len(digits) > 2 and digits[0] == '0' and (digits[1] == 'x' or digits[1] == 'X'):
+        proof:
+            assert digits[2:2] == ""
+            assert hexFrom(digits[2:2], 0, 0) == 0
+        mut acc = big.Int.of(0)
+        mut i = 2
+        while i < len(digits):
+            invariant 2 <= i and i <= len(digits)
+            invariant acc == hexFrom(digits[2:i], 0, 0)
+            invariant 0 <= acc
+            decreases len(digits) - i
+            c = digits[i]
+            proof:
+                assert 0 <= hexWorth(c) and hexWorth(c) < 16
+            acc = big.product(acc, big.Int.of(16))
+            proof:
+                assert acc == 16 * hexFrom(digits[2:i], 0, 0)
+                assert 0 <= acc
+            acc.add(big.Int.of(hexWorth(c)))
+            proof:
+                assert digits[2:i + 1] == digits[2:i] + [c]
+                hexFromAppend(digits[2:i], c, 0)
+                assert acc == hexFrom(digits[2:i + 1], 0, 0)
+            i += 1
+        proof:
+            assert digits[2:] == digits[2:len(digits)]
+            hexFromSlice(digits, 2, 0)
+            assert acc == hexFrom(digits, 2, 0)
+        mut limit = big.Int.of(1)
+        limit.shiftLeft(64)
+        limit.sub(big.Int.of(1))
+        proof:
+            assert limit == 0xffffffffffffffff
+        if limit.before(acc):
+            return Err(HexTooLarge(digits.own()))
+        mut half = big.Int.of(1)
+        half.shiftLeft(63)
+        proof:
+            assert half == 0x8000000000000000
+        if not acc.before(half):
+            mut two = big.Int.of(1)
+            two.shiftLeft(64)
+            acc.sub(two)
+            proof:
+                assert acc == hexFrom(digits, 2, 0) - 0x10000000000000000
+        proof:
+            assert acc
+                == (
+                    hexFrom(digits, 2, 0) - 0x10000000000000000
+                        if hexFrom(digits, 2, 0) >= 0x8000000000000000
+                        else hexFrom(digits, 2, 0)
+                )
+            assert value.least <= acc and acc <= value.most
+        match acc.value():
+            case Some(n):
+                return Ok(record.Integer(n))
+            case None:
+                proof:
+                    assert false
+                return Err(HexTooLarge(digits.own()))
+    return Ok(value.leading(digits).value.clone())
+
+proof hexFromAppend(a: Bytes, c: int, before: int):
+    ensure hexFrom(a + [c], 0, before) == 16 * hexFrom(a, 0, before) + hexWorth(c)
+    decreases len(a)
+    if len(a) == 0:
+        assert a == ""
+        assert a + [c] == [c]
+        assert hexFrom([c], 0, before) == 16 * before + hexWorth(c)
+        assert hexFrom(a, 0, before) == before
+        return
+    assert len(a + [c]) >= 1
+    assert (a + [c])[0] == a[0]
+    w = hexWorth((a + [c])[0])
+    assert w == hexWorth(a[0])
+    assert hexFrom(a + [c], 0, before) == hexFrom(a + [c], 1, 16 * before + w)
+    hexFromSlice(a + [c], 1, 16 * before + w)
+    assert (a + [c])[1:] == a[1:] + [c]
+    hexFromAppend(a[1:], c, 16 * before + w)
+    assert hexFrom(a, 0, before) == hexFrom(a, 1, 16 * before + w)
+    hexFromSlice(a, 1, 16 * before + w)
+    assert hexFrom(a, 1, 16 * before + w) == hexFrom(a[1:], 0, 16 * before + w)
+    assert hexFrom(a + [c], 0, before) == 16 * hexFrom(a, 0, before) + hexWorth(c)
+
+proof hexFromSlice(s: Bytes, i: int, before: int):
+    require 0 <= i and i <= len(s)
+    ensure hexFrom(s[i:], 0, before) == hexFrom(s, i, before)
+    decreases len(s) - i
+    if i >= len(s):
+        assert s[i:] == ""
+        assert hexFrom(s[i:], 0, before) == before
+        assert hexFrom(s, i, before) == before
+        return
+    assert s[i:][0] == s[i]
+    assert s[i:][1:] == s[i + 1:]
+    assert len(s[i:]) >= 1
+    assert hexFrom(s[i:], 0, before) == hexFrom(s[i:], 1, 16 * before + hexWorth(s[i]))
+    hexFromSlice(s[i:], 1, 16 * before + hexWorth(s[i]))
+    assert hexFrom(s[i:], 1, 16 * before + hexWorth(s[i]))
+        == hexFrom(s[i:][1:], 0, 16 * before + hexWorth(s[i]))
+    hexFromSlice(s, i + 1, 16 * before + hexWorth(s[i]))
+    assert hexFrom(s[i + 1:], 0, 16 * before + hexWorth(s[i]))
+        == hexFrom(s, i + 1, 16 * before + hexWorth(s[i]))
+    assert hexFrom(s, i, before) == hexFrom(s, i + 1, 16 * before + hexWorth(s[i]))
+
+impl unary(op: sql.UnaryOp, v: record.Value) -> record.Value:
+    match op:
+        case Minus:
+            return value.negated(v)
+        case Plus:
+            return v.clone()
+        case Invert:
+            return value.inverted(v)
+        case Not:
+            truth = value.truth(v)
+            if truth is None:
+                return record.Null
+            return value.truthOf(not truth.value)
+
+impl firstProblem(items: List[Result[record.Value, Problem]], i: int) -> Option[Problem]:
+    if i < 0 or i >= len(items):
+        return None
+    mut at = i
+    while at < len(items):
+        invariant 0 <= i and i <= at and at <= len(items)
+        invariant firstProblem(items, i) == firstProblem(items, at)
+        decreases len(items) - at
+        if items[at] is Err:
+            proof:
+                assert firstProblem(items, at) == Some(items[at].why)
+            return Some(items[at].why.clone())
+        proof:
+            assert firstProblem(items, at) == firstProblem(items, at + 1)
+        at += 1
+    proof:
+        assert firstProblem(items, at) == None
+    return None
+
+impl foundIn(
+    x: record.Value,
+    items: List[Result[record.Value, Problem]],
+    i: int,
+    affinity: Option[value.Affinity],
+    by: Option[By]
+) -> record.Value:
+    if i < 0 or i >= len(items):
+        return record.Integer(0)
+    mut at = len(items)
+    mut acc = record.Integer(0)
+    while at > i:
+        invariant i <= at and at <= len(items)
+        invariant acc == foundIn(x, items, at, affinity, by)
+        decreases at - i
+        at -= 1
+        here = compared(sql.Equal, x, there(items[at]), Shape(affinity, by), Shape(None, None))
+        proof:
+            assert foundIn(x, items, at, affinity, by)
+                == joined(false, here, foundIn(x, items, at + 1, affinity, by))
+            assert acc == foundIn(x, items, at + 1, affinity, by)
+        acc = joined(false, here, acc)
+    proof:
+        assert acc == foundIn(x, items, i, affinity, by)
+    return acc
+
+impl caseOf(
+    e: sql.Expr, i: int, columns: List[Column], row: List[record.Value]
+) -> Result[record.Value, Problem]:
+    decreases size(e), 0, casesFrom(e, i)
+    match e:
+        case Case(a, whens, other):
+            if i < 0 or i >= len(whens):
+                if other is Some:
+                    return of(other.value, columns, row)
+                return Ok(record.Null)
+            mut at = i
+            while at < len(whens):
+                invariant 0 <= i and i <= at and at <= len(whens)
+                invariant caseOf(e, i, columns, row) == caseOf(e, at, columns, row)
+                decreases len(whens) - at
+                test = try of(whens[at].test, columns, row)
+                if a is None:
+                    if value.truth(test) == Some(true):
+                        proof:
+                            assert caseOf(e, at, columns, row) == of(whens[at].then, columns, row)
+                        return of(whens[at].then, columns, row)
+                    proof:
+                        assert caseOf(e, at, columns, row) == caseOf(e, at + 1, columns, row)
+                    at += 1
+                else:
+                    x = try of(a.value, columns, row)
+                    same = compared(
+                        sql.Equal, x, test, shape(a.value, columns), shape(whens[at].test, columns)
+                    )
+                    if value.truth(same) == Some(true):
+                        proof:
+                            assert caseOf(e, at, columns, row) == of(whens[at].then, columns, row)
+                        return of(whens[at].then, columns, row)
+                    proof:
+                        assert caseOf(e, at, columns, row) == caseOf(e, at + 1, columns, row)
+                    at += 1
+            proof:
+                assert caseOf(e, at, columns, row)
+                    == (of(other.value, columns, row) if other is Some else Ok(record.Null))
+            if other is Some:
+                return of(other.value, columns, row)
+            return Ok(record.Null)
+        case _:
+            return Ok(record.Null)
+
+impl called(
+    name: Bytes, args: List[record.Value], by: value.Collation
+) -> Result[record.Value, Problem]:
+    match functions.call(name, args, by):
+        case Ok(v):
+            return Ok(v)
+        case Err(why):
+            match why:
+                case Unknown:
+                    return Err(NoFunction(name.own()))
+                case WrongCount:
+                    return Err(WrongCount(name.own()))
+                case Overflow:
+                    return Err(Overflow)
+
+impl there(v: Result[record.Value, Problem]) -> record.Value:
+    match v:
+        case Ok(x):
+            return x.clone()
+        case Err(_):
+            return record.Null
+
+impl byOf(args: List[sql.Expr], i: int, columns: List[Column]) -> value.Collation:
+    if i < 0 or i >= len(args):
+        return value.Binary
+    mut at = i
+    while at < len(args):
+        invariant 0 <= i and i <= at and at <= len(args)
+        invariant byOf(args, i, columns) == byOf(args, at, columns)
+        decreases len(args) - at
+        by = shape(args[at], columns).by
+        if by is Some:
+            proof:
+                assert byOf(args, at, columns) == by.value.how
+            return by.value.how
+        proof:
+            assert byOf(args, at, columns) == byOf(args, at + 1, columns)
+        at += 1
+    proof:
+        assert byOf(args, at, columns) == value.Binary
+    return value.Binary
+
+impl find(columns: List[Column], table: Bytes, name: Bytes) -> at: Result[int, Problem]:
+    first = nextNamed(columns, table, name, 0)
+    if first >= len(columns):
+        return Err(NoColumn(table.own(), name.own()))
+    if nextNamed(columns, table, name, first + 1) < len(columns):
+        return Err(Ambiguous(name.own()))
+    return Ok(first)
+
+impl nextNamed(columns: List[Column], table: Bytes, name: Bytes, i: int) -> at: int:
+    if i < 0 or i >= len(columns):
+        return i
+    mut at = i
+    while at < len(columns):
+        invariant 0 <= i and i <= at and at <= len(columns)
+        invariant nextNamed(columns, table, name, i) == nextNamed(columns, table, name, at)
+        decreases len(columns) - at
+        if strings.equalFold(columns[at].name, name)
+                and (table == "" or strings.equalFold(columns[at].table, table)):
+            proof:
+                assert nextNamed(columns, table, name, at) == at
+            return at
+        proof:
+            assert nextNamed(columns, table, name, at) == nextNamed(columns, table, name, at + 1)
+        at += 1
+    proof:
+        assert nextNamed(columns, table, name, at) == at
+    return at
+
+impl shape(e: sql.Expr, columns: List[Column]) -> Shape:
+    decreases size(e)
+    match e:
+        case Column(table, name):
+            at = find(columns, table, name)
+            if at is Err:
+                return Shape(None, None)
+            proof:
+                assert 0 <= at.value and at.value < len(columns)
+            return Shape(Some(columns[at.value].affinity), Some(By(columns[at.value].by, false)))
+        case Cast(a, to):
+            inner = shape(a, columns)
+            return Shape(Some(value.affinityOf(to)), inner.by)
+        case Collate(a, by):
+            how = value.collationOf(by)
+            inner = shape(a, columns)
+            return Shape(inner.affinity, None if how is None else Some(By(how.value, true)))
+        case Unary(op, a):
+            inner = shape(a, columns)
+            by = inner.by
+            return Shape(None, by if op is Plus or isTold(by) else None)
+        case Binary(_, a, b):
+            left = shape(a, columns)
+            right = shape(b, columns)
+            found = chosen(left.by, right.by)
+            return Shape(None, found if isTold(found) else None)
+        case _:
+            return Shape(None, None)

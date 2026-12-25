@@ -1,0 +1,233 @@
+# The functions of SQL that make one value of others, as SQLite has them.
+
+use record
+use std.strings
+use value
+
+type Problem = Unknown
+    | WrongCount
+    # The size of the least Integer is no Integer.
+    | Overflow
+
+# What a function gives for its arguments. by is how it compares text, if it does.
+fn call(
+    name: Bytes, args: List[record.Value], by: value.Collation
+) -> Result[record.Value, Problem]:
+    called = strings.toLower(name)
+    if not isKnown(called):
+        return Err(Unknown)
+    if not takes(called, len(args)):
+        return Err(WrongCount)
+    if called == "abs":
+        return size_(args[0])
+    if called == "min" or called == "max":
+        return Ok(record.Null if hasNull(args) else furthest(args, 1, args[0], called == "max", by))
+    if called == "coalesce" or called == "ifnull":
+        return Ok(firstThere(args, 0))
+    if called == "iif":
+        return Ok(args[1] if value.truth(args[0]) == Some(true) else args[2])
+    if called == "nullif":
+        return Ok(record.Null if isEqual(args[0], args[1], by) else args[0])
+    if called == "typeof":
+        return Ok(record.Text(kindOf(args[0])))
+    if called == "hex":
+        return Ok(record.Text(hexOf(value.textOf(args[0]))))
+    if hasNull(args):
+        return Ok(record.Null)
+    return Ok(ofText(called, args))
+
+private fn isKnown(called: Bytes) -> bool:
+    return called
+        in [
+            "abs",
+            "coalesce",
+            "hex",
+            "ifnull",
+            "iif",
+            "instr",
+            "length",
+            "lower",
+            "ltrim",
+            "max",
+            "min",
+            "nullif",
+            "replace",
+            "rtrim",
+            "substr",
+            "substring",
+            "trim",
+            "typeof",
+            "upper"
+        ]
+
+private fn takes(called: Bytes, n: int) -> bool:
+    if called == "coalesce" or called == "min" or called == "max":
+        return n >= 2
+    if called == "iif" or called == "replace":
+        return n == 3
+    if called == "ifnull" or called == "nullif" or called == "instr":
+        return n == 2
+    if called == "substr" or called == "substring":
+        return n == 2 or n == 3
+    if called == "trim" or called == "ltrim" or called == "rtrim":
+        return n == 1 or n == 2
+    return n == 1
+
+private fn size_(v: record.Value) -> Result[record.Value, Problem]:
+    match v:
+        case Null:
+            return Ok(record.Null)
+        case Integer(n):
+            if n <= value.least:
+                return Err(Overflow)
+            return Ok(record.Integer(-n if n < 0 else n))
+        case _:
+            return Ok(record.Real(float.abs(value.floatOf(v))))
+
+private fn hasNull(args: List[record.Value]) -> bool:
+    return any(a is Null for a in args)
+
+# The least or the largest of best and the arguments from i on. Of equal ones the
+# last is the least, and the first the largest.
+private fn furthest(
+    args: List[record.Value], i: int, best: record.Value, largest: bool, by: value.Collation
+) -> record.Value:
+    decreases len(args) - i
+    if i < 0 or i >= len(args):
+        return best
+    found = value.compare(best, args[i], by)
+    better = found < 0 if largest else found >= 0
+    return furthest(args, i + 1, args[i] if better else best, largest, by)
+
+private fn firstThere(args: List[record.Value], i: int) -> record.Value:
+    decreases len(args) - i
+    if i < 0 or i >= len(args):
+        return record.Null
+    return firstThere(args, i + 1) if args[i] is Null else args[i]
+
+private fn isEqual(a: record.Value, b: record.Value, by: value.Collation) -> bool:
+    return not (a is Null) and not (b is Null) and value.compare(a, b, by) == 0
+
+private fn kindOf(v: record.Value) -> Bytes:
+    match v:
+        case Null:
+            return "null"
+        case Integer(_):
+            return "integer"
+        case Real(_):
+            return "real"
+        case Text(_):
+            return "text"
+        case Blob(_):
+            return "blob"
+
+private fn hexOf(s: Bytes) -> Bytes:
+    decreases len(s)
+    if len(s) == 0:
+        return ""
+    return [hexDigit(s[0] // 16), hexDigit(s[0] % 16)] + hexOf(s[1:])
+
+private fn hexDigit(n: int) -> int:
+    return '0' + n if n < 10 else 'A' + n - 10
+
+# The functions of which NULL makes NULL, for arguments without one.
+private fn ofText(called: Bytes, args: List[record.Value]) -> record.Value:
+    require isKnown(called) and takes(called, len(args)) and len(args) > 0
+    s = value.textOf(args[0])
+    if called == "length":
+        # What stands behind a byte that is 0 does not count in a text.
+        return record.Integer(len(s) if args[0] is Blob else charsIn(s[:zeroAt(s, 0)], 0))
+    if called == "lower":
+        return record.Text(strings.toLower(s))
+    if called == "upper":
+        return record.Text(strings.toUpper(s))
+    if called == "instr":
+        return record.Integer(placeOf(args[0], args[1]))
+    if called == "replace":
+        part = value.textOf(args[1])
+        return record.Text(s if part == "" else strings.replace(s, part, value.textOf(args[2])))
+    if called == "substr" or called == "substring":
+        return cutOut(args)
+    these = value.textOf(args[1]) if len(args) == 2 else " "
+    from = 0 if called == "rtrim" else unwantedEnd(s, 0, these)
+    to = len(s) if called == "ltrim" else wantedEnd(s, from, from, these)
+    return record.Text(s[from:to])
+
+# How many characters stand from i on.
+private fn charsIn(s: Bytes, i: int) -> n: int:
+    decreases len(s) - i
+    ensure 0 <= n and (n <= len(s) - i or n == 0)
+    if i < 0 or i >= len(s):
+        return 0
+    return 1 + charsIn(s, value.charEnd(s, i))
+
+# Where the next byte that is 0 stands, or the end.
+private fn zeroAt(s: Bytes, i: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at <= len(s) or at == i)
+    return zeroAt(s, i + 1) if 0 <= i < len(s) and s[i] != 0 else i
+
+# The place of a part, counted from 1, or 0 if it is nowhere. It is counted in
+# bytes if both are blobs, and else in characters.
+private fn placeOf(v: record.Value, part: record.Value) -> int:
+    whole = value.textOf(v)
+    match strings.index(whole, value.textOf(part)):
+        case None:
+            return 0
+        case Some(at):
+            return at + 1 if v is Blob and part is Blob else charsIn(whole[:at], 0) + 1
+
+# Some of the characters of a text, or of the bytes of a blob. The second argument
+# says where they begin, from 1 on, or from the end if it is below 0, and the third
+# how many they are. If that is below 0, they are those ahead of the place.
+private fn cutOut(args: List[record.Value]) -> record.Value:
+    require 2 <= len(args) <= 3
+    s = value.textOf(args[0])
+    isBlob = args[0] is Blob
+    n = len(s) if isBlob else charsIn(s, 0)
+    first = value.integerOf(args[1])
+    many = value.integerOf(args[2]) if len(args) == 3 else n + 1
+    from = n + first if first < 0 else first - 1
+    start = from + many if many < 0 else from
+    end = from if many < 0 else from + many
+    low = 0 if start < 0 else start
+    if end <= low:
+        return record.Blob("") if isBlob else record.Text("")
+    if isBlob:
+        return record.Blob(s[low:end])
+    at = charAt(s, 0, low)
+    return record.Text(s[at:charAt(s, at, end - low)])
+
+# Where the character begins before which n others stand from i on, or the end.
+private fn charAt(s: Bytes, i: int, n: int) -> at: int:
+    decreases len(s) - i
+    ensure i <= at and (at <= len(s) or at == i)
+    if n <= 0 or i < 0 or i >= len(s):
+        return i
+    return charAt(s, value.charEnd(s, i), n - 1)
+
+# Where the characters from i on end that are among these.
+private fn unwantedEnd(s: Bytes, i: int, these: Bytes) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (end <= len(s) or end == i)
+    if i < 0 or i >= len(s) or not isOneOf(s, i, value.charEnd(s, i), these, 0):
+        return i
+    return unwantedEnd(s, value.charEnd(s, i), these)
+
+# Whether the character from p to end is one of these.
+private fn isOneOf(s: Bytes, p: int, end: int, these: Bytes, i: int) -> bool:
+    decreases len(these) - i
+    if i < 0 or i >= len(these):
+        return false
+    to = value.charEnd(these, i)
+    return s[p:end] == these[i:to] or isOneOf(s, p, end, these, to)
+
+# Where the last character from i on ends that is not among these, or found if all
+# of them are.
+private fn wantedEnd(s: Bytes, i: int, found: int, these: Bytes) -> int:
+    decreases len(s) - i
+    ensure result == found or i <= result and result <= len(s)
+    if i < 0 or i >= len(s):
+        return found
+    next = value.charEnd(s, i)
+    return wantedEnd(s, next, found if isOneOf(s, i, next, these, 0) else next, these)

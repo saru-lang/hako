@@ -3,12 +3,14 @@
 #   hako FILE    prints the commands that made the tables, indexes, views and
 #                triggers of a database
 
+use eval
 use schema
 use sql
 use std.errors
 use std.os
 use std.strconv
 use tree
+use value
 
 type State = Fresh | Reading(path: Bytes) | Ending(code: int)
 
@@ -19,6 +21,57 @@ fn mistake(text: Bytes) -> Bytes:
             return ""
         case Err(why):
             return "syntax error at " + strconv.intText(why.at) + "\n"
+
+# What each SELECT in a text gives, one row for a line with | between its values,
+# as sqlite3 prints them. It can only list expressions for now, without a table,
+# and "error" stands for one that fails.
+fn answers(text: Bytes) -> Bytes:
+    match sql.read(text):
+        case Ok(commands):
+            return answersFrom(commands, 0)
+        case Err(why):
+            return "syntax error at " + strconv.intText(why.at) + "\n"
+
+private fn answersFrom(commands: List[sql.Command], i: int) -> Bytes:
+    decreases len(commands) - i
+    if i < 0 or i >= len(commands):
+        return ""
+    return answer(commands[i]) + "\n" + answersFrom(commands, i + 1)
+
+private fn answer(command: sql.Command) -> Bytes:
+    match command:
+        case Read(query):
+            match query.first:
+                case Select(_, columns, from, where, groupBy, having):
+                    if len(from) > 0
+                            or where is Some
+                            or len(groupBy) > 0
+                            or having is Some
+                            or len(query.more) > 0
+                            or len(query.orderBy) > 0
+                            or query.limit is Some:
+                        return "error"
+                    return shownFrom(columns, 0, "")
+                case _:
+                    return "error"
+        case _:
+            return "error"
+
+private fn shownFrom(columns: List[sql.Shown], i: int, before: Bytes) -> Bytes:
+    decreases len(columns) - i
+    if i < 0 or i >= len(columns):
+        return before
+    match columns[i]:
+        case Item(e, _):
+            match eval.of(e, [], []):
+                case Ok(v):
+                    return shownFrom(
+                        columns, i + 1, before + ("|" if i > 0 else "") + value.textOf(v)
+                    )
+                case Err(_):
+                    return "error"
+        case _:
+            return "error"
 
 fn problemText(p: tree.Problem) -> Bytes:
     match p:

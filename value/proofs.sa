@@ -1,0 +1,967 @@
+use real
+use record
+use std.math.bits
+use std.strconv
+use std.strings
+
+proof compareTurned(a: record.Value, b: record.Value, by: Collation):
+    ra = rank(a)
+    rb = rank(b)
+    if ra != rb:
+        assert compare(a, b, by) == (-1 if ra < rb else 1)
+        assert compare(b, a, by) == (-1 if rb < ra else 1)
+        assert compare(a, b, by) == -compare(b, a, by)
+        return
+    assert ra == rb
+    match a:
+        case Null:
+            assert compare(a, b, by) == 0 and compare(b, a, by) == 0
+        case Integer(_):
+            assert compare(a, b, by) == order(worth(a), worth(b))
+            assert compare(b, a, by) == order(worth(b), worth(a))
+            orderTurned(worth(a), worth(b))
+        case Real(_):
+            assert compare(a, b, by) == order(worth(a), worth(b))
+            assert compare(b, a, by) == order(worth(b), worth(a))
+            orderTurned(worth(a), worth(b))
+        case Text(s):
+            assert compare(a, b, by) == orderOfBytes(folded(s, by), folded(bytesOf(b), by), 0)
+            assert compare(b, a, by) == orderOfBytes(folded(bytesOf(b), by), folded(s, by), 0)
+            orderOfBytesTurned(folded(s, by), folded(bytesOf(b), by), 0)
+        case Blob(s):
+            assert compare(a, b, by) == orderOfBytes(s, bytesOf(b), 0)
+            assert compare(b, a, by) == orderOfBytes(bytesOf(b), s, 0)
+            orderOfBytesTurned(s, bytesOf(b), 0)
+
+proof orderTurned(x: int, y: int):
+    ensure order(x, y) == -order(y, x)
+    if x < y:
+        assert order(x, y) == -1 and order(y, x) == 1
+    elif x > y:
+        assert order(x, y) == 1 and order(y, x) == -1
+    else:
+        assert order(x, y) == 0 and order(y, x) == 0
+
+proof orderOfBytesTurned(a: Bytes, b: Bytes, i: int):
+    require 0 <= i and i <= len(a) and i <= len(b)
+    ensure orderOfBytes(a, b, i) == -orderOfBytes(b, a, i)
+    decreases len(a) - i + len(b) - i
+    if i >= len(a) or i >= len(b):
+        assert orderOfBytes(a, b, i) == order(len(a), len(b))
+        assert orderOfBytes(b, a, i) == order(len(b), len(a))
+        orderTurned(len(a), len(b))
+        return
+    if a[i] != b[i]:
+        assert orderOfBytes(a, b, i) == order(a[i], b[i])
+        assert orderOfBytes(b, a, i) == order(b[i], a[i])
+        orderTurned(a[i], b[i])
+        return
+    orderOfBytesTurned(a, b, i + 1)
+
+proof compareGoesOn(a: record.Value, b: record.Value, c: record.Value, by: Collation):
+    ra = rank(a)
+    rb = rank(b)
+    rc = rank(c)
+    assert compare(a, b, by) <= 0 and compare(b, c, by) <= 0
+    if ra != rb:
+        assert compare(a, b, by) == -1
+        assert ra < rb
+        assert rb <= rc
+        assert ra < rc
+        assert compare(a, c, by) == -1
+        assert compare(a, c, by) <= 0
+        assert compare(a, c, by) < 0
+        return
+    if rb != rc:
+        assert compare(b, c, by) == -1
+        assert rb < rc
+        assert ra == rb
+        assert ra < rc
+        assert compare(a, c, by) == -1
+        assert compare(a, c, by) <= 0
+        assert compare(a, c, by) < 0
+        return
+    assert ra == rb and rb == rc
+    match a:
+        case Null:
+            assert compare(a, b, by) == 0 and compare(b, c, by) == 0
+            assert compare(a, c, by) == 0
+        case Integer(_):
+            assert compare(a, b, by) == order(worth(a), worth(b))
+            assert compare(b, c, by) == order(worth(b), worth(c))
+            assert compare(a, c, by) == order(worth(a), worth(c))
+            orderGoesOn(worth(a), worth(b), worth(c))
+        case Real(_):
+            assert compare(a, b, by) == order(worth(a), worth(b))
+            assert compare(b, c, by) == order(worth(b), worth(c))
+            assert compare(a, c, by) == order(worth(a), worth(c))
+            orderGoesOn(worth(a), worth(b), worth(c))
+        case Text(s):
+            isText(b)
+            isText(c)
+            assert compare(a, b, by) == orderOfBytes(folded(s, by), folded(bytesOf(b), by), 0)
+            assert compare(b, c, by)
+                == orderOfBytes(folded(bytesOf(b), by), folded(bytesOf(c), by), 0)
+            assert compare(a, c, by) == orderOfBytes(folded(s, by), folded(bytesOf(c), by), 0)
+            orderOfBytesGoesOn(folded(s, by), folded(bytesOf(b), by), folded(bytesOf(c), by), 0)
+        case Blob(s):
+            isBlob(b)
+            isBlob(c)
+            assert compare(a, b, by) == orderOfBytes(s, bytesOf(b), 0)
+            assert compare(b, c, by) == orderOfBytes(bytesOf(b), bytesOf(c), 0)
+            assert compare(a, c, by) == orderOfBytes(s, bytesOf(c), 0)
+            orderOfBytesGoesOn(s, bytesOf(b), bytesOf(c), 0)
+
+proof orderGoesOn(x: int, y: int, z: int):
+    require order(x, y) <= 0 and order(y, z) <= 0
+    ensure order(x, z) <= 0
+    ensure order(x, y) == 0 and order(y, z) == 0 or order(x, z) < 0
+    if x < y:
+        assert order(x, y) == -1
+        assert y <= z
+        assert x < z
+        assert order(x, z) == -1
+    elif x > y:
+        assert false
+    else:
+        assert order(x, y) == 0
+        if y < z:
+            assert order(y, z) == -1
+            assert x < z
+            assert order(x, z) == -1
+        elif y > z:
+            assert false
+        else:
+            assert order(y, z) == 0 and order(x, z) == 0
+
+proof isText(v: record.Value):
+    require rank(v) == 2
+    ensure v is Text
+    match v:
+        case Text(_):
+            pass
+        case _:
+            assert false
+
+proof orderOfBytesGoesOn(a: Bytes, b: Bytes, c: Bytes, i: int):
+    require 0 <= i and i <= len(a) and i <= len(b) and i <= len(c)
+    require orderOfBytes(a, b, i) <= 0 and orderOfBytes(b, c, i) <= 0
+    ensure orderOfBytes(a, c, i) <= 0
+    ensure orderOfBytes(a, b, i) == 0 and orderOfBytes(b, c, i) == 0 or orderOfBytes(a, c, i) < 0
+    decreases len(a) - i + len(b) - i + len(c) - i
+    if i >= len(a) or i >= len(b) or i >= len(c):
+        if i >= len(a):
+            assert i == len(a)
+            assert len(a) <= len(c)
+            assert orderOfBytes(a, c, i) == order(len(a), len(c))
+            assert orderOfBytes(a, c, i) <= 0
+            if len(a) < len(c):
+                assert orderOfBytes(a, c, i) == -1
+            else:
+                assert len(a) == len(c)
+                assert len(b) == i:
+                    if len(b) > i:
+                        assert i >= len(c)
+                        assert orderOfBytes(b, c, i) == order(len(b), len(c))
+                        assert order(len(b), len(c)) == 1
+                        assert false
+                assert orderOfBytes(a, b, i) == order(len(a), len(b))
+                assert orderOfBytes(b, c, i) == order(len(b), len(c))
+                assert orderOfBytes(a, b, i) == 0 and orderOfBytes(b, c, i) == 0
+        elif i >= len(b):
+            assert i == len(b)
+            assert len(a) == i:
+                if len(a) > i:
+                    assert orderOfBytes(a, b, i) == order(len(a), len(b))
+                    assert order(len(a), len(b)) == 1
+                    assert false
+            assert len(a) == len(b) and len(a) == i
+            assert len(c) >= i
+            assert orderOfBytes(a, c, i) == order(len(a), len(c))
+            assert orderOfBytes(a, c, i) <= 0
+            if len(c) > i:
+                assert orderOfBytes(a, c, i) == -1
+            else:
+                assert len(c) == i
+                assert orderOfBytes(a, b, i) == 0 and orderOfBytes(b, c, i) == 0
+        else:
+            assert i == len(c)
+            assert i < len(a) and i < len(b)
+            assert orderOfBytes(b, c, i) == order(len(b), len(c))
+            assert order(len(b), len(c)) == 1
+            assert false
+        return
+    if a[i] != b[i]:
+        assert orderOfBytes(a, b, i) == order(a[i], b[i])
+        assert orderOfBytes(a, b, i) <= 0
+        assert a[i] < b[i]
+        if i >= len(c):
+            assert orderOfBytes(b, c, i) == order(len(b), len(c))
+            assert len(b) <= len(c)
+            assert orderOfBytes(a, c, i) == order(len(a), len(c))
+            assert len(a) <= len(c)
+            assert orderOfBytes(a, c, i) <= 0
+            assert orderOfBytes(a, c, i) < 0
+            return
+        assert orderOfBytes(b, c, i) == order(b[i], c[i])
+            or b[i] == c[i] and i + 1 <= len(b) and i + 1 <= len(c)
+        if b[i] != c[i]:
+            assert orderOfBytes(b, c, i) == order(b[i], c[i])
+            assert b[i] <= c[i]
+            assert a[i] < c[i]
+            assert orderOfBytes(a, c, i) == order(a[i], c[i])
+            assert orderOfBytes(a, c, i) < 0
+        else:
+            assert b[i] == c[i]
+            assert orderOfBytes(a, c, i) == order(a[i], c[i])
+            assert orderOfBytes(a, c, i) < 0
+        return
+    if b[i] != c[i]:
+        assert orderOfBytes(b, c, i) == order(b[i], c[i])
+        assert b[i] <= c[i]
+        assert a[i] == b[i]
+        assert a[i] <= c[i]
+        assert orderOfBytes(a, c, i) == order(a[i], c[i])
+        if a[i] < c[i]:
+            assert orderOfBytes(a, c, i) < 0
+        else:
+            assert a[i] == c[i]
+            assert false
+        return
+    assert a[i] == b[i] and b[i] == c[i]
+    orderOfBytesGoesOn(a, b, c, i + 1)
+    assert orderOfBytes(a, b, i) == orderOfBytes(a, b, i + 1)
+    assert orderOfBytes(b, c, i) == orderOfBytes(b, c, i + 1)
+    assert orderOfBytes(a, c, i) == orderOfBytes(a, c, i + 1)
+
+proof isBlob(v: record.Value):
+    require rank(v) == 3
+    ensure v is Blob
+    match v:
+        case Blob(_):
+            pass
+        case _:
+            assert false
+
+proof shortenedReal(x: float, word: int, size: int, e: int, m: int, n: int, integral: bool):
+    require word == float.bits(x) and 0 <= word and word < 0x10000000000000000
+    require size == word % 0x8000000000000000
+    require e == size // 0x10000000000000 and m == size % 0x10000000000000
+    require n == truncated(x)
+    require integral
+        == (
+            size == 0
+                or (
+                    e != 0
+                        and e != 2047
+                        and (
+                            e >= 1075
+                                or (
+                                    e < 1075
+                                        and (
+                                            1075 - e < 53
+                                                and (m + 0x10000000000000) % bits.two(1075 - e) == 0
+                                        )
+                                )
+                        )
+                )
+        )
+    ensure (real.worth(x) == real.worthOfWhole(n) and -0x8000000000000 <= n and n < 0x8000000000000)
+        == (integral and -0x8000000000000 <= n and n < 0x8000000000000)
+    assert real.worthOfWhole(n) == n * bits.two(1074)
+    worthOfTrunc(x, word, size, e, m)
+    if not (-0x8000000000000 <= n and n < 0x8000000000000):
+        assert not (integral and -0x8000000000000 <= n and n < 0x8000000000000)
+        assert not (
+            real.worth(x) == real.worthOfWhole(n) and -0x8000000000000 <= n and n < 0x8000000000000
+        )
+        return
+    assert -0x8000000000000 <= n and n < 0x8000000000000
+    if size == 0:
+        assert integral
+        assert e == 0 and m == 0
+        truncatedZero(x, word, size, e, m)
+        assert n == 0
+        assert real.worth(x) == 0
+        assert real.worthOfWhole(n) == 0
+    elif e == 0:
+        assert not integral
+        assert size > 0
+        truncatedZero(x, word, size, e, m)
+        assert n == 0
+        assert real.worthOfWhole(n) == 0
+        if word >= 0x8000000000000000:
+            assert real.worth(x) == -size
+        else:
+            assert real.worth(x) == size
+        assert real.worth(x) != 0
+    elif e == 2047:
+        assert not integral
+        truncatedHuge(x, word, size, e, m)
+        assert n == (least if word >= 0x8000000000000000 else most)
+        assert (m + 0x10000000000000) * bits.two(2046) >= bits.two(2098)
+        bits.twoAdds(63, 1074)
+        assert bits.two(63) * bits.two(1074) == bits.two(1137)
+        bits.twoGrows(1137, 2098)
+        assert bits.two(2098) >= bits.two(1137)
+        assert n * bits.two(1074) <= most * bits.two(1074)
+        assert most * bits.two(1074) < bits.two(63) * bits.two(1074)
+        assert bits.two(63) * bits.two(1074) == bits.two(1137)
+        if word >= 0x8000000000000000:
+            assert real.worth(x) == -(m + 0x10000000000000) * bits.two(2046)
+            assert real.worth(x) <= -bits.two(2098)
+            assert n * bits.two(1074) == least * bits.two(1074)
+            assert n * bits.two(1074) >= -(most * bits.two(1074))
+            assert real.worth(x) < n * bits.two(1074)
+        else:
+            assert real.worth(x) == (m + 0x10000000000000) * bits.two(2046)
+            assert real.worth(x) >= bits.two(2098)
+            assert real.worth(x) > n * bits.two(1074)
+        assert real.worth(x) != n * bits.two(1074)
+    elif e >= 1075:
+        assert integral
+        shift = e - 1075
+        if shift >= 11:
+            truncatedLeft(x, word, size, e, m, shift)
+            assert n == (least if word >= 0x8000000000000000 else most)
+            assert n < -0x8000000000000 or n >= 0x8000000000000
+            assert false
+        truncatedSmallLeft(x, word, size, e, m, shift)
+        assert n
+            == (
+                -((m + 0x10000000000000) << shift)
+                    if word >= 0x8000000000000000
+                    else (m + 0x10000000000000) << shift
+            )
+        assert real.worth(x)
+            == (
+                (m + 0x10000000000000) * bits.two(e - 1)
+                    if word < 0x8000000000000000
+                    else -(m + 0x10000000000000) * bits.two(e - 1)
+            )
+        bits.twoAdds(shift, 1074)
+        assert bits.two(e - 1) == bits.two(shift) * bits.two(1074)
+        assert real.worth(x) == n * bits.two(1074)
+    else:
+        d = 1075 - e
+        if d >= 53:
+            assert not integral
+            assert m + 0x10000000000000 < 0x20000000000000
+            bits.twoAdds(53, 11)
+            assert bits.two(53) == 0x20000000000000
+            bits.twoGrows(53, d)
+            assert bits.two(53) <= bits.two(d)
+            assert m + 0x10000000000000 < bits.two(d)
+            bits.divided(m + 0x10000000000000, bits.two(d), 0, m + 0x10000000000000)
+            assert (m + 0x10000000000000) // bits.two(d) == 0
+            truncatedRight(x, word, size, e, m, d)
+            assert n == 0
+            assert real.worthOfWhole(n) == 0
+            assert (m + 0x10000000000000) * bits.two(e - 1) > 0
+            assert real.worth(x) != 0
+        else:
+            assert integral == ((m + 0x10000000000000) % bits.two(d) == 0)
+            truncatedRight(x, word, size, e, m, d)
+            q = (m + 0x10000000000000) // bits.two(d)
+            r = (m + 0x10000000000000) % bits.two(d)
+            assert m + 0x10000000000000 == q * bits.two(d) + r
+            mulSame(m + 0x10000000000000, q * bits.two(d) + r, bits.two(e - 1))
+            assert (m + 0x10000000000000) * bits.two(e - 1)
+                == (q * bits.two(d) + r) * bits.two(e - 1)
+            mulAdd(q * bits.two(d), r, bits.two(e - 1))
+            assert (q * bits.two(d) + r) * bits.two(e - 1)
+                == q * bits.two(d) * bits.two(e - 1) + r * bits.two(e - 1)
+            assert n == (-q if word >= 0x8000000000000000 else q)
+            assert real.worth(x)
+                == (
+                    (m + 0x10000000000000) * bits.two(e - 1)
+                        if word < 0x8000000000000000
+                        else -(m + 0x10000000000000) * bits.two(e - 1)
+                )
+            bits.twoAdds(d, e - 1)
+            assert bits.two(d) * bits.two(e - 1) == bits.two(1074)
+            assert r * bits.two(e - 1) < bits.two(1074)
+            assert (m + 0x10000000000000) * bits.two(e - 1)
+                == q * bits.two(1074) + r * bits.two(e - 1)
+            if r == 0:
+                assert integral
+                assert real.worth(x) == n * bits.two(1074)
+            else:
+                assert not integral
+                if word >= 0x8000000000000000:
+                    assert real.worth(x) == -(q * bits.two(1074) + r * bits.two(e - 1))
+                    assert n * bits.two(1074) == -(q * bits.two(1074))
+                    assert real.worth(x) < n * bits.two(1074)
+                else:
+                    assert real.worth(x) == q * bits.two(1074) + r * bits.two(e - 1)
+                    assert n * bits.two(1074) == q * bits.two(1074)
+                    assert real.worth(x) > n * bits.two(1074)
+                assert real.worth(x) != n * bits.two(1074)
+
+proof worthOfTrunc(x: float, word: int, size: int, e: int, m: int):
+    require word == float.bits(x) and 0 <= word and word < 0x10000000000000000
+    require size == word % 0x8000000000000000
+    require e == size // 0x10000000000000 and m == size % 0x10000000000000
+    ensure real.worth(x)
+        == (
+            -(m if e == 0 else (m + 0x10000000000000) * bits.two(e - 1))
+                if word >= 0x8000000000000000
+                else m
+                if e == 0
+                else (m + 0x10000000000000) * bits.two(e - 1)
+        )
+    worthFormula(x)
+    assert real.worthOfWhole(1) == bits.two(1074)
+    assert real.worth(x)
+        == (
+            -(m if e == 0 else (m + 0x10000000000000) * bits.two(e - 1))
+                if word >= 0x8000000000000000
+                else m
+                if e == 0
+                else (m + 0x10000000000000) * bits.two(e - 1)
+        )
+
+proof worthFormula(x: float):
+    ensure real.worth(x)
+        == (
+            -(
+                (float.bits(x) % 0x8000000000000000) % 0x10000000000000
+                    if (float.bits(x) % 0x8000000000000000) // 0x10000000000000 == 0
+                    else (
+                        (float.bits(x) % 0x8000000000000000) % 0x10000000000000 + 0x10000000000000
+                    )
+                        * bits.two((float.bits(x) % 0x8000000000000000) // 0x10000000000000 - 1)
+            )
+                if float.bits(x) >= 0x8000000000000000
+                else (float.bits(x) % 0x8000000000000000) % 0x10000000000000
+                if (float.bits(x) % 0x8000000000000000) // 0x10000000000000 == 0
+                else ((float.bits(x) % 0x8000000000000000) % 0x10000000000000 + 0x10000000000000)
+                    * bits.two((float.bits(x) % 0x8000000000000000) // 0x10000000000000 - 1)
+        )
+    word = float.bits(x)
+    size = word % 0x8000000000000000
+    power = size // 0x10000000000000
+    assert real.worth(x)
+        == (
+            -(
+                size % 0x10000000000000
+                    if power == 0
+                    else (size % 0x10000000000000 + 0x10000000000000) * bits.two(power - 1)
+            )
+                if word >= 0x8000000000000000
+                else size % 0x10000000000000
+                if power == 0
+                else (size % 0x10000000000000 + 0x10000000000000) * bits.two(power - 1)
+        )
+
+proof truncatedZero(x: float, word: int, size: int, e: int, m: int):
+    require word == float.bits(x) and 0 <= word and word < 0x10000000000000000
+    require size == word % 0x8000000000000000
+    require e == size // 0x10000000000000 and m == size % 0x10000000000000
+    require e == 0
+    ensure truncated(x) == 0
+    worthOfTrunc(x, word, size, e, m)
+    assert m == size
+    assert size < 0x10000000000000
+    assert bits.two(52) == 0x10000000000000
+    bits.twoGrows(52, 1074)
+    assert bits.two(1074) >= bits.two(52)
+    assert bits.two(1074) > size
+    if size == 0:
+        assert real.worth(x) == 0
+        assert truncated(x) == 0
+    else:
+        bits.divided(size, bits.two(1074), 0, size)
+        assert size // bits.two(1074) == 0
+        if word >= 0x8000000000000000:
+            assert real.worth(x) == -size
+            assert -real.worth(x) == size
+        else:
+            assert real.worth(x) == size
+        assert truncated(x) == 0
+
+proof truncatedHuge(x: float, word: int, size: int, e: int, m: int):
+    require word == float.bits(x) and 0 <= word and word < 0x10000000000000000
+    require size == word % 0x8000000000000000
+    require e == size // 0x10000000000000 and m == size % 0x10000000000000
+    require e == 2047
+    ensure truncated(x) == (least if word >= 0x8000000000000000 else most)
+    worthOfTrunc(x, word, size, e, m)
+    assert m + 0x10000000000000 >= bits.two(52)
+    bits.twoAdds(52, 2046)
+    assert bits.two(2046) * bits.two(52) == bits.two(2098)
+    assert (m + 0x10000000000000) * bits.two(2046) >= bits.two(2098)
+    bits.twoAdds(63, 1074)
+    assert bits.two(63) * bits.two(1074) == bits.two(1137)
+    bits.twoGrows(1137, 2098)
+    assert bits.two(2098) >= bits.two(1137)
+    assert bits.two(63) == 0x8000000000000000
+    assert (m + 0x10000000000000) * bits.two(2046) >= 0x8000000000000000 * bits.two(1074)
+    assert 0x8000000000000000 * bits.two(1074) == (most + 1) * bits.two(1074)
+    assert (m + 0x10000000000000) * bits.two(2046) // bits.two(1074) >= most + 1
+    if word >= 0x8000000000000000:
+        assert real.worth(x) < 0
+        assert -real.worth(x) == (m + 0x10000000000000) * bits.two(2046)
+        assert -(-real.worth(x) // bits.two(1074)) <= -most - 1
+        assert -most - 1 == least
+        assert -(-real.worth(x) // bits.two(1074)) <= least
+        assert truncated(x) == least
+    else:
+        assert real.worth(x) > 0
+        assert real.worth(x) == (m + 0x10000000000000) * bits.two(2046)
+        assert real.worth(x) // bits.two(1074) >= most + 1
+        assert truncated(x) == most
+
+proof truncatedLeft(x: float, word: int, size: int, e: int, m: int, shift: int):
+    require word == float.bits(x) and 0 <= word and word < 0x10000000000000000
+    require size == word % 0x8000000000000000
+    require e == size // 0x10000000000000 and m == size % 0x10000000000000
+    require 1 <= e and e <= 2046 and shift == e - 1075 and shift >= 11
+    ensure truncated(x) == (least if word >= 0x8000000000000000 else most)
+    worthOfTrunc(x, word, size, e, m)
+    assert e - 1 == shift + 1074
+    bits.twoAdds(shift, 1074)
+    assert bits.two(e - 1) == bits.two(shift) * bits.two(1074)
+    assert m + 0x10000000000000 >= bits.two(52)
+    bits.twoGrows(11, shift)
+    assert bits.two(shift) >= bits.two(11)
+    bits.twoAdds(52, 11)
+    assert bits.two(11) * bits.two(52) == bits.two(63)
+    assert bits.two(63) == 0x8000000000000000
+    assert (m + 0x10000000000000) * bits.two(shift) >= bits.two(63)
+    assert (m + 0x10000000000000) * bits.two(e - 1)
+        == (m + 0x10000000000000) * bits.two(shift) * bits.two(1074)
+    assert (m + 0x10000000000000) * bits.two(e - 1) >= 0x8000000000000000 * bits.two(1074)
+    assert 0x8000000000000000 == most + 1
+    assert (m + 0x10000000000000) * bits.two(e - 1) // bits.two(1074) >= most + 1
+    if word >= 0x8000000000000000:
+        assert real.worth(x) < 0
+        assert -real.worth(x) == (m + 0x10000000000000) * bits.two(e - 1)
+        assert -(-real.worth(x) // bits.two(1074)) <= -most - 1
+        assert -most - 1 == least
+        assert -(-real.worth(x) // bits.two(1074)) <= least
+        assert truncated(x) == least
+    else:
+        assert real.worth(x) > 0
+        assert real.worth(x) == (m + 0x10000000000000) * bits.two(e - 1)
+        assert real.worth(x) // bits.two(1074) >= most + 1
+        assert truncated(x) == most
+
+proof truncatedSmallLeft(x: float, word: int, size: int, e: int, m: int, shift: int):
+    require word == float.bits(x) and 0 <= word and word < 0x10000000000000000
+    require size == word % 0x8000000000000000
+    require e == size // 0x10000000000000 and m == size % 0x10000000000000
+    require 1 <= e and e <= 2046 and shift == e - 1075 and 0 <= shift and shift <= 10
+    ensure truncated(x)
+        == (
+            -((m + 0x10000000000000) << shift)
+                if word >= 0x8000000000000000
+                else (m + 0x10000000000000) << shift
+        )
+    worthOfTrunc(x, word, size, e, m)
+    assert e - 1 == shift + 1074
+    bits.twoAdds(shift, 1074)
+    assert bits.two(e - 1) == bits.two(shift) * bits.two(1074)
+    assert (m + 0x10000000000000) * bits.two(e - 1)
+        == (m + 0x10000000000000) * bits.two(shift) * bits.two(1074)
+    assert m + 0x10000000000000 < 0x20000000000000
+    bits.twoGrows(shift, 10)
+    assert bits.two(shift) <= bits.two(10)
+    assert bits.two(10) == 0x400
+    assert (m + 0x10000000000000) * bits.two(shift) < 0x20000000000000 * 0x400
+    assert 0x20000000000000 * 0x400 == 0x8000000000000000
+    assert (m + 0x10000000000000) * bits.two(shift) < 0x8000000000000000
+    assert (m + 0x10000000000000) * bits.two(shift) <= most
+    bits.divided(
+        (m + 0x10000000000000) * bits.two(e - 1),
+        bits.two(1074),
+        (m + 0x10000000000000) * bits.two(shift),
+        0
+    )
+    assert m + 0x10000000000000 > 0
+    assert bits.two(e - 1) >= 1
+    assert (m + 0x10000000000000) * bits.two(e - 1) > 0
+    if word >= 0x8000000000000000:
+        assert real.worth(x) < 0
+        assert -real.worth(x) == (m + 0x10000000000000) * bits.two(e - 1)
+        assert truncated(x) == -((m + 0x10000000000000) << shift)
+    else:
+        assert real.worth(x) > 0
+        assert real.worth(x) == (m + 0x10000000000000) * bits.two(e - 1)
+        assert truncated(x) == (m + 0x10000000000000) << shift
+
+proof truncatedRight(x: float, word: int, size: int, e: int, m: int, d: int):
+    require word == float.bits(x) and 0 <= word and word < 0x10000000000000000
+    require size == word % 0x8000000000000000
+    require e == size // 0x10000000000000 and m == size % 0x10000000000000
+    require 1 <= e and e <= 2046 and d == 1075 - e and 1 <= d and d <= 1074
+    ensure truncated(x)
+        == (
+            -((m + 0x10000000000000) // bits.two(d))
+                if word >= 0x8000000000000000
+                else (m + 0x10000000000000) // bits.two(d)
+        )
+    worthOfTrunc(x, word, size, e, m)
+    assert e - 1 + d == 1074
+    bits.twoAdds(e - 1, d)
+    assert bits.two(e - 1) * bits.two(d) == bits.two(1074)
+    assert m + 0x10000000000000 < 0x20000000000000
+    bits.twoAdds(53, 11)
+    assert bits.two(53) == 0x20000000000000
+    assert bits.two(53) < bits.two(64)
+    assert m + 0x10000000000000 < bits.two(64)
+    if d >= 64:
+        bits.twoGrows(64, d)
+        assert bits.two(64) <= bits.two(d)
+        assert m + 0x10000000000000 < bits.two(d)
+        bits.divided(m + 0x10000000000000, bits.two(d), 0, m + 0x10000000000000)
+        assert (m + 0x10000000000000) // bits.two(d) == 0
+    else:
+        assert m + 0x10000000000000 < bits.two(64)
+        assert 0 < bits.two(d)
+        bits.divided(
+            m + 0x10000000000000,
+            bits.two(d),
+            (m + 0x10000000000000) // bits.two(d),
+            (m + 0x10000000000000) % bits.two(d)
+        )
+        assert (m + 0x10000000000000) // bits.two(d) <= m + 0x10000000000000
+        assert (m + 0x10000000000000) // bits.two(d) <= most
+        assert (m + 0x10000000000000) % bits.two(d) < bits.two(d)
+        assert ((m + 0x10000000000000) % bits.two(d)) * bits.two(e - 1)
+            < bits.two(d) * bits.two(e - 1)
+        assert bits.two(d) * bits.two(e - 1) == bits.two(1074)
+        q = (m + 0x10000000000000) // bits.two(d)
+        r = (m + 0x10000000000000) % bits.two(d)
+        assert m + 0x10000000000000 == q * bits.two(d) + r
+        mulSame(m + 0x10000000000000, q * bits.two(d) + r, bits.two(e - 1))
+        assert (m + 0x10000000000000) * bits.two(e - 1) == (q * bits.two(d) + r) * bits.two(e - 1)
+        mulAdd(q * bits.two(d), r, bits.two(e - 1))
+        assert (q * bits.two(d) + r) * bits.two(e - 1)
+            == q * bits.two(d) * bits.two(e - 1) + r * bits.two(e - 1)
+        assert (m + 0x10000000000000) * bits.two(e - 1)
+            == q * bits.two(d) * bits.two(e - 1) + r * bits.two(e - 1)
+        assert q * bits.two(d) * bits.two(e - 1) == q * bits.two(1074)
+        assert (m + 0x10000000000000) * bits.two(e - 1) == q * bits.two(1074) + r * bits.two(e - 1)
+    assert m + 0x10000000000000 > 0
+    assert bits.two(e - 1) >= 1
+    assert (m + 0x10000000000000) * bits.two(e - 1) > 0
+    if word >= 0x8000000000000000:
+        assert real.worth(x) < 0
+        assert -real.worth(x) == (m + 0x10000000000000) * bits.two(e - 1)
+        if d >= 64:
+            assert -(-real.worth(x) // bits.two(1074)) == 0
+        else:
+            assert -real.worth(x)
+                == ((m + 0x10000000000000) // bits.two(d)) * bits.two(1074)
+                    + ((m + 0x10000000000000) % bits.two(d)) * bits.two(e - 1)
+            bits.divided(
+                -real.worth(x),
+                bits.two(1074),
+                (m + 0x10000000000000) // bits.two(d),
+                ((m + 0x10000000000000) % bits.two(d)) * bits.two(e - 1)
+            )
+            assert -real.worth(x) // bits.two(1074) == (m + 0x10000000000000) // bits.two(d)
+        assert truncated(x) == -((m + 0x10000000000000) // bits.two(d))
+    else:
+        assert real.worth(x) > 0
+        assert real.worth(x) == (m + 0x10000000000000) * bits.two(e - 1)
+        if d >= 64:
+            assert real.worth(x) // bits.two(1074) == 0
+        else:
+            assert real.worth(x)
+                == ((m + 0x10000000000000) // bits.two(d)) * bits.two(1074)
+                    + ((m + 0x10000000000000) % bits.two(d)) * bits.two(e - 1)
+            bits.divided(
+                real.worth(x),
+                bits.two(1074),
+                (m + 0x10000000000000) // bits.two(d),
+                ((m + 0x10000000000000) % bits.two(d)) * bits.two(e - 1)
+            )
+            assert real.worth(x) // bits.two(1074) == (m + 0x10000000000000) // bits.two(d)
+        assert truncated(x) == (m + 0x10000000000000) // bits.two(d)
+
+proof mulSame(a: int, b: int, c: int):
+    require a == b
+    ensure a * c == b * c
+
+proof mulAdd(a: int, b: int, c: int):
+    ensure (a + b) * c == a * c + b * c
+
+proof worthPositiveGrows(x: float, y: float):
+    require float.bits(x) < 0x8000000000000000 and float.bits(y) < 0x8000000000000000
+    require float.bits(x) < float.bits(y)
+    ensure real.worth(x) < real.worth(y)
+    worthFormula(x)
+    worthFormula(y)
+    sx = float.bits(x)
+    sy = float.bits(y)
+    assert sx % 0x8000000000000000 == sx
+    assert sy % 0x8000000000000000 == sy
+    assert real.worth(x)
+        == (
+            sx % 0x10000000000000
+                if sx // 0x10000000000000 == 0
+                else (sx % 0x10000000000000 + 0x10000000000000)
+                    * bits.two(sx // 0x10000000000000 - 1)
+        )
+    assert real.worth(y)
+        == (
+            sy % 0x10000000000000
+                if sy // 0x10000000000000 == 0
+                else (sy % 0x10000000000000 + 0x10000000000000)
+                    * bits.two(sy // 0x10000000000000 - 1)
+        )
+    sizeOfBitsGrows(sx, sy)
+
+proof sizeOfBitsGrows(a: int, b: int):
+    require 0 <= a and a < b and b < 0x8000000000000000
+    ensure (
+        a % 0x10000000000000
+            if a // 0x10000000000000 == 0
+            else (a % 0x10000000000000 + 0x10000000000000) * bits.two(a // 0x10000000000000 - 1)
+    )
+        < (
+            b % 0x10000000000000
+                if b // 0x10000000000000 == 0
+                else (b % 0x10000000000000 + 0x10000000000000) * bits.two(b // 0x10000000000000 - 1)
+        )
+    pa = a // 0x10000000000000
+    pb = b // 0x10000000000000
+    assert a == pa * 0x10000000000000 + a % 0x10000000000000
+    assert b == pb * 0x10000000000000 + b % 0x10000000000000
+    assert 0 <= a % 0x10000000000000 and a % 0x10000000000000 < 0x10000000000000
+    assert 0 <= b % 0x10000000000000 and b % 0x10000000000000 < 0x10000000000000
+    assert pa >= 0 and pb >= 0 and pa <= pb
+    assert pa == 0 or bits.two(pa - 1) >= 1
+    assert pb == 0 or bits.two(pb - 1) >= 1
+    if pa == 0:
+        if pb == 0:
+            assert a % 0x10000000000000 < b % 0x10000000000000
+        else:
+            assert a % 0x10000000000000 < 0x10000000000000
+            assert b % 0x10000000000000 + 0x10000000000000 >= 0x10000000000000
+            assert (b % 0x10000000000000 + 0x10000000000000) * bits.two(pb - 1) >= 0x10000000000000
+    elif pa == pb:
+        assert a % 0x10000000000000 < b % 0x10000000000000
+        assert a % 0x10000000000000 + 0x10000000000000 < b % 0x10000000000000 + 0x10000000000000
+        assert (a % 0x10000000000000 + 0x10000000000000) * bits.two(pa - 1)
+            < (b % 0x10000000000000 + 0x10000000000000) * bits.two(pb - 1)
+    else:
+        assert pa >= 1 and pb >= pa + 1
+        assert a % 0x10000000000000 + 0x10000000000000 <= 2 * 0x10000000000000 - 1
+        assert (a % 0x10000000000000 + 0x10000000000000) * bits.two(pa - 1)
+            <= (2 * 0x10000000000000 - 1) * bits.two(pa - 1)
+        assert 2 * 0x10000000000000 - 1 < 2 * 0x10000000000000
+        assert (2 * 0x10000000000000 - 1) * bits.two(pa - 1)
+            < 2 * 0x10000000000000 * bits.two(pa - 1)
+        bits.twoAdds(1, pa - 1)
+        assert bits.two(1) == 2
+        assert bits.two(pa) == 2 * bits.two(pa - 1)
+        assert 2 * 0x10000000000000 * bits.two(pa - 1) == 0x10000000000000 * bits.two(pa)
+        bits.twoGrows(pa, pb - 1)
+        assert 0x10000000000000 * bits.two(pa) <= 0x10000000000000 * bits.two(pb - 1)
+        assert b % 0x10000000000000 + 0x10000000000000 >= 0x10000000000000
+        assert (b % 0x10000000000000 + 0x10000000000000) * bits.two(pb - 1)
+            >= 0x10000000000000 * bits.two(pb - 1)
+
+proof worthNegativeFalls(x: float, y: float):
+    require float.bits(x) >= 0x8000000000000000 and float.bits(y) >= 0x8000000000000000
+    require float.bits(x) < float.bits(y)
+    ensure real.worth(x) > real.worth(y)
+    worthFormula(x)
+    worthFormula(y)
+    sx = float.bits(x) % 0x8000000000000000
+    sy = float.bits(y) % 0x8000000000000000
+    assert sx < sy
+    assert real.worth(x)
+        == -(
+            sx % 0x10000000000000
+                if sx // 0x10000000000000 == 0
+                else (sx % 0x10000000000000 + 0x10000000000000)
+                    * bits.two(sx // 0x10000000000000 - 1)
+        )
+    assert real.worth(y)
+        == -(
+            sy % 0x10000000000000
+                if sy // 0x10000000000000 == 0
+                else (sy % 0x10000000000000 + 0x10000000000000)
+                    * bits.two(sy // 0x10000000000000 - 1)
+        )
+    sizeOfBitsGrows(sx, sy)
+    assert -(
+        sx % 0x10000000000000
+            if sx // 0x10000000000000 == 0
+            else (sx % 0x10000000000000 + 0x10000000000000) * bits.two(sx // 0x10000000000000 - 1)
+    )
+        > -(
+            sy % 0x10000000000000
+                if sy // 0x10000000000000 == 0
+                else (sy % 0x10000000000000 + 0x10000000000000)
+                    * bits.two(sy // 0x10000000000000 - 1)
+        )
+
+proof digitsEndSlice(s: Bytes, i: int):
+    require 0 <= i and i <= len(s)
+    ensure digitsEnd(s[i:], 0) == digitsEnd(s, i) - i
+    digitsEndShift(s, i, 0)
+
+proof digitsEndShift(s: Bytes, i: int, j: int):
+    require 0 <= i and i <= len(s) and 0 <= j and j <= len(s) - i
+    ensure digitsEnd(s[i:], j) == digitsEnd(s, i + j) - i
+    decreases len(s) - i - j
+    if j >= len(s) - i:
+        assert len(s[i:]) == len(s) - i
+        assert digitsEnd(s[i:], j) == j
+        assert digitsEnd(s, i + j) == i + j
+    elif not strconv.isDigit(s[i + j]):
+        assert s[i:][j] == s[i + j]
+        assert digitsEnd(s[i:], j) == j
+        assert digitsEnd(s, i + j) == i + j
+    else:
+        assert s[i:][j] == s[i + j]
+        assert digitsEnd(s[i:], j) == digitsEnd(s[i:], j + 1)
+        assert digitsEnd(s, i + j) == digitsEnd(s, i + j + 1)
+        digitsEndShift(s, i, j + 1)
+
+proof digitsEndMeansAll(s: Bytes, i: int):
+    require 0 <= i and i <= len(s) and digitsEnd(s, i) == len(s)
+    ensure all(strconv.isDigit(c) for c in s[i:])
+    decreases len(s) - i
+    if i >= len(s):
+        assert s[i:] == ""
+    else:
+        assert strconv.isDigit(s[i])
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        assert digitsEnd(s, i + 1) == len(s)
+        digitsEndMeansAll(s, i + 1)
+        assert strconv.isDigit(s[i])
+        assert all(strconv.isDigit(c) for c in s[i:])
+
+proof wholeOfDigits(s: Bytes, from: int, digits: Bytes):
+    require 0 <= from and from <= len(s) and from == signEnd(s, 0)
+    require from < len(s) and digits == s[from:] and len(digits) > 0
+    require all(strconv.isDigit(c) for c in digits)
+    ensure wholeOf(s)
+        == Some(
+            -strconv.numberFirst(digits, len(digits))
+                if s[0] == '-'
+                else strconv.numberFirst(digits, len(digits))
+        )
+    assert s[from:] == digits
+    digitsEndAll(digits, 0)
+    assert digitsEnd(digits, 0) == len(digits)
+    assert strconv.number(digits) == strconv.numberFirst(digits, len(digits))
+    assert wholeOf(s) == Some(-strconv.number(digits) if s[0] == '-' else strconv.number(digits))
+
+proof digitsEndAll(s: Bytes, i: int):
+    require 0 <= i and i <= len(s) and all(strconv.isDigit(c) for c in s[i:])
+    ensure digitsEnd(s, i) == len(s)
+    decreases len(s) - i
+    if i >= len(s):
+        assert digitsEnd(s, i) == i
+        assert i == len(s)
+    else:
+        assert strconv.isDigit(s[i])
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        assert all(strconv.isDigit(c) for c in s[i + 1:])
+        digitsEndAll(s, i + 1)
+
+proof powerAtBounded(s: Bytes, i: int):
+    ensure -0x1000000000000 <= powerAt(s, i) and powerAt(s, i) <= 0x1000000000000
+    if i < 0 or i >= len(s):
+        assert powerAt(s, i) == 0
+    else:
+        found = wholeOf(s[i + 1:])
+        if found is None:
+            assert powerAt(s, i) == 0
+        elif found.value > 0x1000000000000:
+            assert powerAt(s, i) == 0x1000000000000
+        elif found.value < -0x1000000000000:
+            assert powerAt(s, i) == -0x1000000000000
+        else:
+            assert powerAt(s, i) == found.value
+
+proof worthZero(x: float):
+    ensure (real.worth(x) == 0) == (float.bits(x) % 0x8000000000000000 == 0)
+    worthFormula(x)
+    word = float.bits(x)
+    size = word % 0x8000000000000000
+    power = size // 0x10000000000000
+    m = size % 0x10000000000000
+    assert 0 <= word and word < 0x10000000000000000
+    assert 0 <= size and size < 0x8000000000000000
+    assert 0 <= power and power <= 2047
+    if power == 0:
+        assert m == size
+        assert real.worth(x) == (-m if word >= 0x8000000000000000 else m)
+        assert (real.worth(x) == 0) == (size == 0)
+    else:
+        assert power >= 1
+        assert size >= 0x10000000000000
+        assert m + 0x10000000000000 >= 0x10000000000000
+        assert bits.two(power - 1) >= 1
+        assert (m + 0x10000000000000) * bits.two(power - 1) > 0
+        assert real.worth(x)
+            == (
+                -((m + 0x10000000000000) * bits.two(power - 1))
+                    if word >= 0x8000000000000000
+                    else (m + 0x10000000000000) * bits.two(power - 1)
+            )
+        assert real.worth(x) != 0
+        assert size != 0
+
+proof mulModWord(x: int, k: int):
+    require 0 <= k and k < 64
+    ensure (x % 0x10000000000000000) * bits.two(k) % 0x10000000000000000
+        == x * bits.two(k) % 0x10000000000000000
+    M = 0x10000000000000000
+    q = x // M
+    r = x % M
+    bits.divided(x, M, q, r)
+    assert x == M * q + r
+    assert 0 <= r and r < M
+    t = bits.two(k)
+    assert t >= 1
+    assert x * t == M * (q * t) + r * t
+    q2 = r * t // M
+    r2 = r * t % M
+    bits.divided(r * t, M, q2, r2)
+    assert r * t == M * q2 + r2
+    assert x * t == M * (q * t + q2) + r2
+    assert 0 <= r2 and r2 < M
+    bits.divided(x * t, M, q * t + q2, r2)
+    assert r * t % M == r2
+    assert (r * t) % M == (x * t) % M
+
+proof floorDivPow(x: int, k: int):
+    require x < 0 and 1 <= k and k <= 62
+    ensure x // bits.two(k) == -((-(x + 1)) // bits.two(k)) - 1
+    m = -(x + 1)
+    t = bits.two(k)
+    assert m >= 0
+    assert t >= 1
+    q = m // t
+    r = m % t
+    bits.divided(m, t, q, r)
+    assert m == t * q + r
+    assert 0 <= r and r < t
+    R = t - r - 1
+    assert 0 <= R and R < t
+    assert x == t * (-q - 1) + R
+    bits.divided(x, t, -q - 1, R)
+
+proof setSame(a: List[int], i: int, x: int):
+    require 0 <= i and i < len(a)
+    ensure set(a, i, x)[i] == x
+    pass
+
+proof setOther(a: List[int], i: int, x: int, j: int):
+    require 0 <= i and i < len(a) and 0 <= j and j < len(a) and i != j
+    ensure set(a, i, x)[j] == a[j]
+    pass
+
+proof setLen(a: List[int], i: int, x: int):
+    require 0 <= i and i < len(a)
+    ensure len(set(a, i, x)) == len(a)
+    pass

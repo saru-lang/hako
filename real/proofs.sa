@@ -1,0 +1,49 @@
+use std.math.bits
+
+proof worthGrows(x: float, y: float):
+    sizeOfGrows(float.bits(x), float.bits(y))
+
+proof sizeOfGrows(a: int, b: int):
+    require 0 <= a < b <= endless
+    ensure sizeOf(a) < sizeOf(b)
+    pa = a // part
+    pb = b // part
+    assert pa >= 0 and pb >= 0 and pa <= pb
+    assert a == pa * part + a % part
+    assert b == pb * part + b % part
+    assert 0 <= a % part and a % part < part
+    assert 0 <= b % part and b % part < part
+    assert pa == 0 or bits.two(pa - 1) >= 1
+    assert pb == 0 or bits.two(pb - 1) >= 1
+    if pa == 0:
+        assert sizeOf(a) == a % part
+        if pb == 0:
+            assert sizeOf(b) == b % part
+            assert a % part < b % part
+        else:
+            assert b % part + part >= part
+            assert sizeOf(b) == (b % part + part) * bits.two(pb - 1)
+            assert sizeOf(b) >= part
+            assert a % part < part
+    elif pa == pb:
+        assert a % part < b % part
+        assert sizeOf(a) == (a % part + part) * bits.two(pa - 1)
+        assert sizeOf(b) == (b % part + part) * bits.two(pb - 1)
+        assert a % part + part < b % part + part
+        assert (a % part + part) * bits.two(pa - 1) < (b % part + part) * bits.two(pb - 1)
+    else:
+        assert pa >= 1 and pb >= pa + 1
+        assert sizeOf(a) == (a % part + part) * bits.two(pa - 1)
+        assert sizeOf(b) == (b % part + part) * bits.two(pb - 1)
+        assert a % part + part <= 2 * part - 1
+        assert sizeOf(a) <= (2 * part - 1) * bits.two(pa - 1)
+        assert 2 * part - 1 < 2 * part
+        assert (2 * part - 1) * bits.two(pa - 1) < 2 * part * bits.two(pa - 1)
+        bits.twoAdds(1, pa - 1)
+        assert bits.two(1) == 2
+        assert bits.two(pa) == 2 * bits.two(pa - 1)
+        assert 2 * part * bits.two(pa - 1) == part * bits.two(pa)
+        bits.twoGrows(pa, pb - 1)
+        assert part * bits.two(pa) <= part * bits.two(pb - 1)
+        assert b % part + part >= part
+        assert sizeOf(b) >= part * bits.two(pb - 1)
