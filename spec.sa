@@ -4,12 +4,21 @@
 #                triggers of a database
 
 use schema
+use sql
 use std.errors
 use std.os
 use std.strconv
 use tree
 
 type State = Fresh | Reading(path: Bytes) | Ending(code: int)
+
+# What is wrong with a text that should hold commands in SQL, or "" if nothing is.
+fn mistake(text: Bytes) -> Bytes:
+    match sql.read(text):
+        case Ok(all_):
+            return ""
+        case Err(why):
+            return "syntax error at " + strconv.intText(why.at) + "\n"
 
 fn problemText(p: tree.Problem) -> Bytes:
     match p:

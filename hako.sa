@@ -20,6 +20,23 @@ struct Hako implements hako:
                 self.state = state
                 return ask
 
+impl mistake(text: Bytes) -> Bytes:
+    match sql.read(text):
+        case Ok(all_):
+            return ""
+        case Err(why):
+            at = strconv.intText(why.at)
+            mut out = "syntax error at ".own()
+            proof:
+                assert out == "syntax error at "
+            out.append(at)
+            proof:
+                assert out == "syntax error at " + at
+            out.append("\n")
+            proof:
+                assert out == "syntax error at " + at + "\n"
+            return out
+
 impl problemText(p: tree.Problem) -> Bytes:
     match p:
         case NotDatabase:
