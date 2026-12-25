@@ -1174,3 +1174,298 @@ impl inverted(v: record.Value) -> record.Value:
         assert -n >= -9223372036854775807 and -n <= 9223372036854775807
         assert -n - 1 >= least and -n - 1 <= most
     return record.Integer(-n - 1)
+
+impl signed(x: int) -> int:
+    proof:
+        assert x < 0x8000000000000000
+    return x
+
+impl unsigned(x: int) -> u64:
+    if x >= 0:
+        proof:
+            assert 0 <= x and x < 0x10000000000000000
+        return x
+    m = -(x + 1)
+    proof:
+        assert 0 <= m and m <= 0x7fffffffffffffff
+        bits.divided(x, 0x10000000000000000, -1, 0xffffffffffffffff - m)
+        assert 0xffffffffffffffff - m == x % 0x10000000000000000
+    mu: u64 = m
+    return 0xffffffffffffffff - mu
+
+fn fromUnsigned(u: u64) -> int:
+    ensure result == signed(u)
+    if u < 0x8000000000000000:
+        proof:
+            assert 0 <= u and u < 0x8000000000000000
+            assert signed(u) == u
+        return u
+    above: int = u - 0x8000000000000000
+    proof:
+        assert 0 <= above and above <= 0x7fffffffffffffff
+        assert above - most - 1 >= -9223372036854775807 - 1
+        assert above - most - 1 == u - 0x10000000000000000
+        assert signed(u) == above - most - 1
+    return above - most - 1
+impl shifted(x: int, by: int) -> int:
+    if by >= 64:
+        return 0
+    if by >= 0:
+        proof:
+            assert 0 <= by and by < 64
+            mulModWord(x, by)
+        u = unsigned(x)
+        v: u64 = (u << by) % 0x10000000000000000
+        proof:
+            assert u == unsigned(x)
+            assert v == unsigned(x) * bits.two(by) % 0x10000000000000000
+            assert v == x * bits.two(by) % 0x10000000000000000
+            assert v == unsigned(x * bits.two(by))
+        return fromUnsigned(v)
+    if by > -64:
+        k = -by
+        proof:
+            assert 1 <= k and k <= 63
+        if k >= 63:
+            proof:
+                assert k == 63
+            if x < 0:
+                proof:
+                    assert bits.two(63) == 0x8000000000000000
+                    assert x >= -bits.two(63)
+                    assert 0 <= bits.two(63) + x and bits.two(63) + x < bits.two(63)
+                    bits.divided(x, bits.two(63), -1, bits.two(63) + x)
+                return -1
+            proof:
+                assert 0 <= x and x < bits.two(63)
+                bits.divided(x, bits.two(63), 0, x)
+            return 0
+        d = bits.two(k)
+        proof:
+            assert 1 <= d and d <= 0x4000000000000000
+            assert d == bits.two(-by)
+        if x >= 0:
+            proof:
+                assert x // d == x // bits.two(-by)
+            return x // d
+        m = -(x + 1)
+        proof:
+            floorDivPow(x, k)
+            assert m >= 0 and m <= 0x7fffffffffffffff
+            bits.twoGrows(1, k)
+            assert bits.two(1) == 2
+            assert d >= 2
+            assert m // d <= 0x7fffffffffffffff // 2
+            assert 0x7fffffffffffffff // 2 == 0x3fffffffffffffff
+            assert x // bits.two(-by) == -(m // d) - 1
+            assert -(m // d) - 1 >= -0x4000000000000000
+            assert -(m // d) - 1 <= 0x7fffffffffffffff
+        return -(m // d) - 1
+    return -1 if x < 0 else 0
+
+impl onBits(how: Bits, a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    x = integerOf(a)
+    y = integerOf(b)
+    match how:
+        case And:
+            ux = unsigned(x)
+            uy = unsigned(y)
+            v = ux & uy
+            proof:
+                assert ux == unsigned(x) and uy == unsigned(y)
+                assert v == unsigned(x) & unsigned(y)
+            return record.Integer(fromUnsigned(v))
+        case Or:
+            ux = unsigned(x)
+            uy = unsigned(y)
+            v = ux | uy
+            proof:
+                assert ux == unsigned(x) and uy == unsigned(y)
+                assert v == unsigned(x) | unsigned(y)
+            return record.Integer(fromUnsigned(v))
+        case ShiftLeft:
+            return record.Integer(shifted(x, y))
+        case ShiftRight:
+            proof:
+                assert -9223372036854775807 - 1 == least
+            if y == -9223372036854775807 - 1:
+                proof:
+                    assert -y == 0x8000000000000000
+                    assert shifted(x, -y) == 0
+                return record.Integer(0)
+            proof:
+                assert y > -9223372036854775807 - 1
+                assert -y >= -9223372036854775807 and -y <= 9223372036854775807
+            return record.Integer(shifted(x, -y))
+
+impl cutRemainder(x: int, y: int) -> n: int:
+    proof:
+        assert -9223372036854775807 - 1 == least
+    if x == -9223372036854775807 - 1:
+        if y == -9223372036854775807 - 1:
+            proof:
+                assert real.magnitude(x) == 0x8000000000000000
+                assert real.magnitude(y) == 0x8000000000000000
+                assert real.magnitude(x) % real.magnitude(y) == 0
+            return 0
+        ay = -y if y < 0 else y
+        proof:
+            assert 0 < ay and ay <= 0x7fffffffffffffff
+            assert real.magnitude(x) == 0x8000000000000000
+            assert real.magnitude(y) == ay
+        ux: u64 = 0x8000000000000000
+        ayu: u64 = ay
+        rem: u64 = ux % ayu
+        r: int = rem
+        proof:
+            assert r == real.magnitude(x) % real.magnitude(y)
+            assert 0 <= r and r < ay
+            assert -r >= -0x7fffffffffffffff and -r <= 0
+            assert -r >= least and -r <= most
+        return -r
+    ax = -x if x < 0 else x
+    proof:
+        assert 0 <= ax and ax <= 0x7fffffffffffffff
+        assert real.magnitude(x) == ax
+    if y == -9223372036854775807 - 1:
+        proof:
+            assert real.magnitude(y) == 0x8000000000000000
+            assert ax < 0x8000000000000000
+            bits.divided(ax, 0x8000000000000000, 0, ax)
+            assert real.magnitude(x) % real.magnitude(y) == ax
+        return x
+    ay = -y if y < 0 else y
+    proof:
+        assert 0 < ay and ay <= 0x7fffffffffffffff
+        assert real.magnitude(y) == ay
+    r = ax % ay
+    proof:
+        assert r == real.magnitude(x) % real.magnitude(y)
+        assert 0 <= r and r < ay
+        assert r <= 0x7fffffffffffffff
+    if x < 0:
+        proof:
+            assert -r >= -0x7fffffffffffffff and -r <= 0
+            assert -r >= least and -r <= most
+        return -r
+    return r
+
+fn fitsBig(q: big.Int) -> Option[int]:
+    ensure result is Some and result.value == q and least <= result.value and result.value <= most
+        or result is None and (q < least or q > most)
+    return q.value()
+
+fn wholeOpFits(how: Sum, x: int, y: int) -> Option[int]:
+    require not (how is Remainder) and (not (how is Divide) or y != 0)
+    ensure result is Some and least <= result.value and result.value <= most
+            and wholeResult(how, x, y) is Some and result.value == wholeResult(how, x, y).value
+        or result is None and wholeResult(how, x, y) is Some
+            and (wholeResult(how, x, y).value < least or wholeResult(how, x, y).value > most)
+    if how is Add:
+        mut bx = big.Int.of(x)
+        by = big.Int.of(y)
+        bx.add(by)
+        proof:
+            assert wholeResult(Add, x, y) == Some(x + y)
+            assert bx == x + y
+        return fitsBig(bx)
+    if how is Subtract:
+        mut bx = big.Int.of(x)
+        by = big.Int.of(y)
+        bx.sub(by)
+        proof:
+            assert wholeResult(Subtract, x, y) == Some(x - y)
+            assert bx == x - y
+        return fitsBig(bx)
+    if how is Multiply:
+        bx = big.Int.of(x)
+        by = big.Int.of(y)
+        p = big.product(bx, by)
+        proof:
+            assert wholeResult(Multiply, x, y) == Some(x * y)
+            assert p == x * y
+        return fitsBig(p)
+    proof:
+        assert how is Divide
+        assert wholeResult(Divide, x, y) == Some(cutQuotient(x, y))
+    mut bx = big.Int.of(x)
+    mut by = big.Int.of(y)
+    if bx.sign() < 0:
+        bx.negate()
+    if by.sign() < 0:
+        by.negate()
+    proof:
+        assert bx == real.magnitude(x)
+        assert by == real.magnitude(y)
+        assert by > 0
+    d = big.divide(bx, by)
+    proof:
+        assert bx == d.quotient * by + d.rest
+        assert 0 <= d.rest and d.rest < by
+        bits.divided(bx, by, d.quotient, d.rest)
+        assert d.quotient == real.magnitude(x) // real.magnitude(y)
+    mut q = d.quotient.clone()
+    if (x < 0) != (y < 0):
+        q.negate()
+        proof:
+            assert q == -(real.magnitude(x) // real.magnitude(y))
+    else:
+        proof:
+            assert q == real.magnitude(x) // real.magnitude(y)
+    proof:
+        assert q == cutQuotient(x, y)
+    return fitsBig(q)
+
+impl realResult(how: Sum, x: float, y: float) -> record.Value:
+    match how:
+        case Add:
+            return realOf(x + y)
+        case Subtract:
+            return realOf(x - y)
+        case Multiply:
+            return realOf(x * y)
+        case Divide:
+            proof:
+                worthZero(y)
+            if float.bits(y) % 0x8000000000000000 == 0:
+                return record.Null
+            return realOf(x / y)
+        case Remainder:
+            return record.Null
+
+impl compute(how: Sum, a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    x = numberOf(a)
+    y = numberOf(b)
+    if how is Remainder:
+        by = integerOf(b)
+        if by == 0:
+            return record.Null
+        left = cutRemainder(integerOf(a), by)
+        if x is Integer and y is Integer:
+            return record.Integer(left)
+        return record.Real(float(left))
+    if x is Integer and y is Integer:
+        ix = integerOf(x)
+        iy = integerOf(y)
+        if how is Divide and iy == 0:
+            proof:
+                assert wholeResult(Divide, ix, iy) is None
+            return record.Null
+        proof:
+            assert not (how is Remainder)
+            assert not (how is Divide) or iy != 0
+        found = wholeOpFits(how, ix, iy)
+        if found is Some:
+            proof:
+                assert least <= found.value and found.value <= most
+                assert wholeResult(how, ix, iy) is Some
+                assert found.value == wholeResult(how, ix, iy).value
+            return record.Integer(found.value)
+        proof:
+            assert wholeResult(how, ix, iy) is Some
+            assert wholeResult(how, ix, iy).value < least or wholeResult(how, ix, iy).value > most
+    return realResult(how, floatOf(x), floatOf(y))

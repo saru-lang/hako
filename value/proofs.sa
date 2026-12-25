@@ -913,3 +913,43 @@ proof worthZero(x: float):
             )
         assert real.worth(x) != 0
         assert size != 0
+
+proof mulModWord(x: int, k: int):
+    require 0 <= k and k < 64
+    ensure (x % 0x10000000000000000) * bits.two(k) % 0x10000000000000000
+        == x * bits.two(k) % 0x10000000000000000
+    M = 0x10000000000000000
+    q = x // M
+    r = x % M
+    bits.divided(x, M, q, r)
+    assert x == M * q + r
+    assert 0 <= r and r < M
+    t = bits.two(k)
+    assert t >= 1
+    assert x * t == M * (q * t) + r * t
+    q2 = r * t // M
+    r2 = r * t % M
+    bits.divided(r * t, M, q2, r2)
+    assert r * t == M * q2 + r2
+    assert x * t == M * (q * t + q2) + r2
+    assert 0 <= r2 and r2 < M
+    bits.divided(x * t, M, q * t + q2, r2)
+    assert r * t % M == r2
+    assert (r * t) % M == (x * t) % M
+
+proof floorDivPow(x: int, k: int):
+    require x < 0 and 1 <= k and k <= 62
+    ensure x // bits.two(k) == -((-(x + 1)) // bits.two(k)) - 1
+    m = -(x + 1)
+    t = bits.two(k)
+    assert m >= 0
+    assert t >= 1
+    q = m // t
+    r = m % t
+    bits.divided(m, t, q, r)
+    assert m == t * q + r
+    assert 0 <= r and r < t
+    R = t - r - 1
+    assert 0 <= R and R < t
+    assert x == t * (-q - 1) + R
+    bits.divided(x, t, -q - 1, R)
