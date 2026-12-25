@@ -1,0 +1,136 @@
+select * from t
+select a,b from t where a=1
+select a,b,c from t group by a
+select a,c,count(*) from t group by a
+select a,b,c,count(*) from t
+select a,c,min(b) from t group by a
+select a,c,max(b) from t group by a
+select c,max(b),min(b) from t
+select c,min(b),max(b) from t
+select c,min(b),count(*) from t
+select c,min(b) from t where a=3
+select c,count(*) from t group by c
+select distinct c from t
+select a as z from t where z=2
+select a as b, b as a from t order by b limit 3
+select a as x from t order by x+0 desc limit 1
+select a as b from t order by b+0 limit 2
+select b from t order by c collate binary limit 2
+select sum('3'),sum('3.0'),sum('abc'),sum(x'33'),total(1),avg(1),sum(NULL),total(NULL)
+select group_concat(a), group_concat(b,'-'),group_concat(distinct a) from t
+select count(distinct c),sum(distinct a) from t
+select group_concat(a,c) from t
+select a from t limit '2'
+select a from t limit 2.0 offset -1
+select a from t limit 2.5
+select a from t limit null
+select a from t limit 0
+select a from t order by 2
+select a from t order by -1
+select count(*) from t having 0
+select a from t having 1
+select a from t group by count(*)
+select sum(count(*)) from t
+select a from t where count(*)>1
+select count(*) as n from t where n>1
+select count(*) as n,n from t
+select count() from t
+select group_concat(a,'x') from t where 0
+select max(a)='3', a||'' from t
+select *,rowid,t.oid from t limit 1
+select t.* from t as u
+select u.*,u.a from t as u limit 1
+select a is true, b is not true, 'abc' is false, true, true+1 from t limit 2
+select 1 where 0
+select 1,2 limit 1
+select *
+select count(*)
+select 5 as x where x=5
+select 3 group by 1
+select a from t group by 5
+select count(distinct a,b) from t
+select distinct a from t order by b desc
+select sum(p) from big where rowid>1
+select sum(p) from big where rowid in (2,3)
+select total(p),avg(p) from big
+select length(p),p from big where rowid<>1 order by p
+select length(p) from big
+select count(distinct a), group_concat(distinct b) from t group by a order by count(*) desc, 1
+select a, a*2 as a from t order by a desc
+select a as q, count(*) from t group by q having q>1
+select a+1, count(*) from t group by 1
+select b from t group by a order by b
+select -a as a from t order by a
+select -a as a from t order by a+0
+select -a as a from t group by a
+select count(*) c from t having c>1
+select a from t order by sum(b)
+select 1 from t having count(*)>1
+select a from t where a=1 limit -1 offset 1
+select * from k
+select id,rowid,oid,_rowid_ from k order by id desc
+select * from k where n=5
+select * from k where v=5
+select * from k where id='5'
+select * from k where v>'6'
+select typeof(v),typeof(n) from k
+select * from desc_
+select * from desc2
+select rowid from desc_
+select * from w
+select rowid from w
+select a from w where c=3 order by a desc
+select * from w2
+select * from d
+select typeof(b),typeof(c),typeof(e),typeof(f),typeof(g),typeof(h),typeof(i) from d
+select typeof(z) from s
+select typeof(z) from sn
+select * from none_
+select a, count(*), max(b) from none_
+select a, count(*) from none_ group by a
+select true,rowid,oid from tr
+select * from nope
+select nope from t
+select u.a from t
+select name,rootpage from sqlite_schema where type='table' order by name desc limit 3
+select count(*),max(rowid) from sqlite_master
+select d,typeof(d) from t where d is not null order by d desc
+select sum(d),avg(d) from t where a<3
+select sum(a),avg(a),total(a) from t
+select min(c),max(c) from t
+select c from t where c='X'
+select c from t where c in ('X','Q') order by c
+select a,b from t order by 2,1 desc
+select a,b from t order by b desc,a limit 2 offset 1
+select case when count(*)>3 then 'many' else 'few' end, a from t group by a
+select a, sum(b)+1, count(b), count(*) from t group by a having count(b)>0 order by sum(b) desc
+select max(1,a), max(a) from t
+select abs(b) from t where b
+select a from t limit a
+select a from t limit 1+1
+select count(*) from t group by a,b order by 1 desc
+select b is null, count(*) from t group by b is null
+select distinct a,b is null from t
+select distinct a from t limit 1 offset 1
+select upper(c) as c from t where c='x'
+select c as q from t where q='X'
+select a from t order by c desc, d
+select c from t order by 1 collate binary
+select sum(a) from t group by a order by a desc
+select group_concat(c,'') from t group by a
+select total(a,b) from t
+select min(*) from t
+select sum() from t
+select group_concat(*) from t
+select a between 1 and 2, count(*) from t group by 1
+select max(c), min(c) from t where c<'x'
+select max(b) + min(a), c from t
+select t.rowid, T.A from T order by t.rowid desc limit 1
+select a a, b a from t order by a limit 3
+select c, count(*) from t group by c collate binary
+select count(*) from t where c like 'X'
+select rowid from k where rowid between 5 and 10
+select x.id from k x where x.n is null
+select a, b from t order by 9007199254740993, a desc, b
+select a, b from t order by -2147483648, b, a
+select a from t order by 2147483647

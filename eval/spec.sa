@@ -1,4 +1,5 @@
-# What an expression gives for one row.
+# What an expression gives. bind finds what its names mean, which is the same for
+# all rows, and of computes it for one row.
 
 use functions
 use record
@@ -6,23 +7,8 @@ use sql
 use std.math.bits
 use std.strconv
 use std.strings
+use totals
 use value
-
-# A column that an expression can name. table is the name that the query gives to
-# its table.
-type Column(table: Bytes, name: Bytes, affinity: value.Affinity, by: value.Collation)
-
-type Problem = NoColumn(table: Bytes, name: Bytes)
-    | Ambiguous(name: Bytes)
-    | NoFunction(name: Bytes)
-    | WrongCount(name: Bytes)
-    | NoCollation(name: Bytes)
-    | HexTooLarge(digits: Bytes)
-    # The character behind ESCAPE is none, or more than one.
-    | BadEscape
-    | Overflow
-    # Queries within expressions, and what works on several rows.
-    | NotYet
 
 # What counts of an expression when its value is compared: the affinity of a column
 # or CAST, and a collation.
@@ -31,93 +17,193 @@ type Shape(affinity: Option[value.Affinity], by: Option[By])
 # told says that COLLATE gives it, which counts more than that of a column.
 type By(how: value.Collation, told: bool)
 
-# columns says what the values of a row are, one for each. A parameter is NULL, as
-# nothing gives it a value yet.
-fn of(e: sql.Expr, columns: List[Column], row: List[record.Value]) -> Result[record.Value, Problem]:
-    decreases size(e), 1, 0
-    require len(columns) == len(row)
+# A column that an expression can name. table is the name that the query gives to
+# its table. A hidden one is the number of a row, which answers to rowid, oid and
+# _rowid_ if no other column has that name, and which * leaves out.
+type Column(table: Bytes, name: Bytes, shape: Shape, hidden: bool)
+
+# A name that the query gives to an expression.
+type Alias(name: Bytes, value: sql.Expr)
+
+# What the names in an expression can mean. A column comes before an alias.
+# totals says that functions of many rows, such as sum, may stand there.
+type Scope(columns: List[Column], aliases: List[Alias], totals: bool)
+
+type Problem = NoColumn(table: Bytes, name: Bytes)
+    | Ambiguous(name: Bytes)
+    | NoFunction(name: Bytes)
+    | WrongCount(name: Bytes)
+    | NoCollation(name: Bytes)
+    | HexTooLarge(digits: Bytes)
+    # A function of many rows where only one row counts.
+    | Misplaced(name: Bytes)
+    # Queries within expressions.
+    | NotYet
+
+# What can go wrong with the values of a row.
+type Trouble = Overflow
+    # The character behind ESCAPE is none, or more than one.
+    | BadEscape
+
+# How two sides are compared.
+type Compared(left: Option[value.Affinity], right: Option[value.Affinity], by: value.Collation)
+
+# An expression whose names are known. At is a value of the row, by its place.
+type Expr = Given(value: record.Value)
+    | At(place: int)
+    | Unary(op: sql.UnaryOp, of: Expr)
+    | Binary(op: sql.BinaryOp, left: Expr, right: Expr, how: Compared)
+    # IS TRUE and the like.
+    | IsTruth(of: Expr, wanted: bool, negated: bool)
+    | IsNull(of: Expr, negated: bool)
+    | Between(of: Expr, low: Expr, high: Expr, above: Compared, below: Compared, negated: bool)
+    | Matches(how: sql.Match, of: Expr, pattern: Expr, escape: Option[Expr], negated: bool)
+    | In(of: Expr, among: List[Expr], how: Compared, negated: bool)
+    | Case(of: Option[Expr], whens: List[When], other: Option[Expr])
+    | Cast(of: Expr, to: value.Affinity)
+    | Call(name: Bytes, args: List[Expr], by: value.Collation)
+    # A function of many rows. Without arguments it is count(*).
+    | Many(how: totals.How, args: List[Expr], by: value.Collation, distinct: bool)
+
+# how is how test is compared with what stands behind CASE.
+type When(test: Expr, then: Expr, how: Compared)
+
+type Bound(expr: Expr, shape: Shape)
+
+fn bind(e: sql.Expr, scope: Scope) -> Result[Bound, Problem]:
+    decreases len(scope.aliases), size(e), 1, 0
     match e:
         case Null:
-            return Ok(record.Null)
+            return Ok(plain(Given(record.Null)))
         case Number(digits):
-            return number(digits)
+            v = try number(digits)
+            return Ok(plain(Given(v)))
         case Text(s):
-            return Ok(record.Text(s))
+            return Ok(plain(Given(record.Text(s))))
         case Blob(s):
-            return Ok(record.Blob(s))
+            return Ok(plain(Given(record.Blob(s))))
+        # Nothing gives it a value yet.
         case Parameter(_):
-            return Ok(record.Null)
+            return Ok(plain(Given(record.Null)))
         case Column(table, name):
-            at = try find(columns, table, name)
-            return Ok(row[at])
+            at = find(scope.columns, table, name)
+            if at is Ok:
+                return Ok(Bound(At(at.value), scope.columns[at.value].shape))
+            if table != "" or not (at.why is NoColumn):
+                return Err(at.why)
+            i = aliasAt(scope.aliases, name, 0)
+            if 0 <= i < len(scope.aliases):
+                # An alias does not see the others.
+                return bind(scope.aliases[i].value, Scope(scope.columns, [], scope.totals))
+            if truthNamed(e, scope) is Some:
+                return Ok(plain(Given(value.truthOf(truthNamed(e, scope).value))))
+            return Err(at.why)
         case Unary(op, a):
             if op is Minus and a == sql.Number("9223372036854775808"):
-                return Ok(record.Integer(value.least))
-            x = try of(a, columns, row)
-            return Ok(unary(op, x))
+                return Ok(plain(Given(record.Integer(value.least))))
+            x = try bind(a, scope)
+            by = x.shape.by if op is Plus or isTold(x.shape.by) else None
+            return Ok(Bound(Unary(op, x.expr), Shape(None, by)))
         case Binary(op, a, b):
-            x = try of(a, columns, row)
-            if op is And and value.truth(x) == Some(false):
-                return Ok(record.Integer(0))
-            if op is Or and value.truth(x) == Some(true):
-                return Ok(record.Integer(1))
-            y = try of(b, columns, row)
-            return Ok(binary(op, x, y, shape(a, columns), shape(b, columns)))
+            x = try bind(a, scope)
+            if (op is Is or op is IsNot) and truthNamed(b, scope) is Some:
+                return Ok(plain(IsTruth(x.expr, truthNamed(b, scope).value, op is IsNot)))
+            y = try bind(b, scope)
+            by = chosen(x.shape.by, y.shape.by)
+            return Ok(
+                Bound(
+                    Binary(op, x.expr, y.expr, between(x.shape, y.shape)),
+                    Shape(None, by if isTold(by) else None)
+                )
+            )
         case IsNull(a, negated):
-            x = try of(a, columns, row)
-            return Ok(value.truthOf((x is Null) != negated))
+            x = try bind(a, scope)
+            return Ok(plain(IsNull(x.expr, negated)))
         case Between(a, low, high, negated):
-            x = try of(a, columns, row)
-            from = try of(low, columns, row)
-            to = try of(high, columns, row)
-            mine = shape(a, columns)
-            above = compared(sql.AtLeast, x, from, mine, shape(low, columns))
-            below = compared(sql.AtMost, x, to, mine, shape(high, columns))
-            both = joined(true, above, below)
-            return Ok(unary(sql.Not, both) if negated else both)
+            x = try bind(a, scope)
+            from = try bind(low, scope)
+            to = try bind(high, scope)
+            return Ok(
+                plain(
+                    Between(
+                        x.expr,
+                        from.expr,
+                        to.expr,
+                        between(x.shape, from.shape),
+                        between(x.shape, to.shape),
+                        negated
+                    )
+                )
+            )
         case Matches(how, a, pattern, escape, negated):
-            x = try of(a, columns, row)
-            p = try of(pattern, columns, row)
+            x = try bind(a, scope)
+            p = try bind(pattern, scope)
             if escape is None:
-                return Ok(matched(how, x, p, "", negated))
-            c = try of(escape.value, columns, row)
-            if c is Null:
-                return Ok(record.Null)
-            if not isOneChar(value.textOf(c)):
-                return Err(BadEscape)
-            return Ok(matched(how, x, p, value.textOf(c), negated))
+                return Ok(plain(Matches(how, x.expr, p.expr, None, negated)))
+            c = try bind(escape.value, scope)
+            return Ok(plain(Matches(how, x.expr, p.expr, Some(c.expr), negated)))
         case In(a, among, negated):
-            x = try of(a, columns, row)
-            items = [of(b, columns, row) for b in among]
+            x = try bind(a, scope)
+            items = bindAll(e, scope, len(among))
             if firstProblem(items, 0) is Some:
                 return Err(firstProblem(items, 0).value)
-            mine = shape(a, columns)
             # With one item it is the same as =, for which its collation counts too.
-            other = shape(among[0], columns).by if len(among) == 1 else None
-            found = foundIn(x, items, 0, mine.affinity, chosen(mine.by, other))
-            return Ok(unary(sql.Not, found) if negated else found)
+            other = shapeOf(boundAt(items, 0)).by if len(items) == 1 else None
+            how = between(x.shape, Shape(None, other))
+            return Ok(plain(In(x.expr, [exprOf(b) for b in items], how, negated)))
         case InQuery(_, _, _):
             return Err(NotYet)
-        case Case(_, _, _):
-            return caseOf(e, 0, columns, row)
+        case Case(a, whens, other):
+            x = nothing() if a is None else bind(a.value, scope)
+            tests = bindWhens(e, scope, false, len(whens))
+            thens = bindWhens(e, scope, true, len(whens))
+            last = nothing() if other is None else bind(other.value, scope)
+            wrong = firstProblem([x] + tests + thens + [last], 0)
+            if wrong is Some:
+                return Err(wrong.value)
+            bound = [
+                whenOf(boundAt(tests, i), boundAt(thens, i), shapeOf(x)) for i in range(len(whens))
+            ]
+            return Ok(
+                plain(Case(None if a is None else Some(exprOf(x)), bound, Some(exprOf(last))))
+            )
         case Cast(a, to):
-            x = try of(a, columns, row)
-            return Ok(value.cast(x, value.affinityOf(to)))
+            x = try bind(a, scope)
+            how = value.affinityOf(to)
+            return Ok(Bound(Cast(x.expr, how), Shape(Some(how), x.shape.by)))
         case Collate(a, by):
-            if value.collationOf(by) is None:
+            how = value.collationOf(by)
+            if how is None:
                 return Err(NoCollation(by))
-            return of(a, columns, row)
+            x = try bind(a, scope)
+            return Ok(Bound(x.expr, Shape(x.shape.affinity, Some(By(how.value, true)))))
         case Call(name, args, distinct, star):
-            if distinct or star:
-                return Err(NotYet)
-            given = [of(b, columns, row) for b in args]
+            how = totalOf(name, len(args))
+            if how is Some and not scope.totals:
+                return Err(Misplaced(name))
+            if star and not (how == Some(totals.Count) and len(args) == 0):
+                return Err(WrongCount(name))
+            if how is Some and not takes(how.value, len(args), distinct, star):
+                return Err(WrongCount(name))
+            if how is None and functions.flaw(name, len(args)) is Some:
+                unknown = functions.flaw(name, len(args)) == Some(functions.Unknown)
+                return Err(NoFunction(name) if unknown else WrongCount(name))
+            inner = Scope(scope.columns, scope.aliases, scope.totals and how is None)
+            given = bindAll(e, inner, len(args))
             if firstProblem(given, 0) is Some:
                 return Err(firstProblem(given, 0).value)
-            return called(name, [there(v) for v in given], byOf(args, 0, columns))
+            all_ = [exprOf(b) for b in given]
+            by = byOf(given, 0)
+            return Ok(
+                plain(Call(name, all_, by) if how is None else Many(how.value, all_, by, distinct))
+            )
         case Exists(_):
             return Err(NotYet)
         case Inner(_):
             return Err(NotYet)
+
+private fn plain(e: Expr) -> Bound:
+    return Bound(e, Shape(None, None))
 
 # Digits as they stand in a command.
 private fn number(digits: Bytes) -> Result[record.Value, Problem]:
@@ -143,6 +229,240 @@ private fn hexWorth(c: int) -> int:
         if 'a' <= c and c <= 'f'
         else 0
 
+# What TRUE and FALSE stand for where nothing else has that name.
+private fn truthNamed(e: sql.Expr, scope: Scope) -> Option[bool]:
+    match e:
+        case Column(table, name):
+            if table != ""
+                    or not (find(scope.columns, table, name) is Err)
+                    or aliasAt(scope.aliases, name, 0) < len(scope.aliases):
+                return None
+            if strings.equalFold(name, "TRUE"):
+                return Some(true)
+            return Some(false) if strings.equalFold(name, "FALSE") else None
+        case _:
+            return None
+
+private fn isTold(by: Option[By]) -> bool:
+    return by is Some and by.value.told
+
+# The collation for two sides: one that COLLATE gives, or else that of a column,
+# and of two such the left one.
+private fn chosen(a: Option[By], b: Option[By]) -> Option[By]:
+    if isTold(a) or not isTold(b) and a is Some:
+        return a
+    return b
+
+private fn between(a: Shape, b: Shape) -> Compared:
+    by = chosen(a.by, b.by)
+    return Compared(a.affinity, b.affinity, by.value.how if by is Some else value.Binary)
+
+# The first n expressions within IN or a call.
+private fn bindAll(e: sql.Expr, scope: Scope, n: int) -> List[Result[Bound, Problem]]:
+    decreases len(scope.aliases), size(e), 0, n
+    match e:
+        case In(_, among, _):
+            if n <= 0 or n > len(among):
+                return []
+            return bindAll(e, scope, n - 1) + [bind(among[n - 1], scope)]
+        case Call(_, args, _, _):
+            if n <= 0 or n > len(args):
+                return []
+            return bindAll(e, scope, n - 1) + [bind(args[n - 1], scope)]
+        case _:
+            return []
+
+private fn firstProblem(items: List[Result[Bound, Problem]], i: int) -> Option[Problem]:
+    decreases len(items) - i
+    if i < 0 or i >= len(items):
+        return None
+    return Some(items[i].why) if items[i] is Err else firstProblem(items, i + 1)
+
+private fn shapeOf(b: Result[Bound, Problem]) -> Shape:
+    return b.value.shape if b is Ok else Shape(None, None)
+
+private fn boundAt(items: List[Result[Bound, Problem]], i: int) -> Result[Bound, Problem]:
+    return items[i] if 0 <= i < len(items) else nothing()
+
+private fn exprOf(b: Result[Bound, Problem]) -> Expr:
+    return b.value.expr if b is Ok else Given(record.Null)
+
+private fn nothing() -> Result[Bound, Problem]:
+    return Ok(plain(Given(record.Null)))
+
+# What stands behind the first n WHEN of a CASE, or behind their THEN.
+private fn bindWhens(e: sql.Expr, scope: Scope, then: bool, n: int) -> List[Result[Bound, Problem]]:
+    decreases len(scope.aliases), size(e), 0, n
+    match e:
+        case Case(_, whens, _):
+            if n <= 0 or n > len(whens):
+                return []
+            before = bindWhens(e, scope, then, n - 1)
+            if then:
+                return before + [bind(whens[n - 1].then, scope)]
+            return before + [bind(whens[n - 1].test, scope)]
+        case _:
+            return []
+
+private fn whenOf(test: Result[Bound, Problem], then: Result[Bound, Problem], of: Shape) -> When:
+    return When(exprOf(test), exprOf(then), between(of, shapeOf(test)))
+
+# The function of many rows that a name stands for. min and max are one only if
+# they have one argument.
+private fn totalOf(name: Bytes, count: int) -> Option[totals.How]:
+    called = strings.toLower(name)
+    if called == "count":
+        return Some(totals.Count)
+    if called == "sum":
+        return Some(totals.Sum)
+    if called == "total":
+        return Some(totals.Total)
+    if called == "avg":
+        return Some(totals.Average)
+    if called == "group_concat":
+        return Some(totals.Joined)
+    if called == "min" and count == 1:
+        return Some(totals.Least)
+    return Some(totals.Largest) if called == "max" and count == 1 else None
+
+private fn takes(how: totals.How, count: int, distinct: bool, star: bool) -> bool:
+    if how is Count and count == 0:
+        return not distinct
+    return count == 1 or how is Joined and count == 2 and not distinct
+
+# The collation of the first argument that has one.
+private fn byOf(args: List[Result[Bound, Problem]], i: int) -> value.Collation:
+    decreases len(args) - i
+    if i < 0 or i >= len(args):
+        return value.Binary
+    by = shapeOf(args[i]).by
+    return by.value.how if by is Some else byOf(args, i + 1)
+
+# The place of the first alias with a name from i on, or how many there are.
+fn aliasAt(aliases: List[Alias], name: Bytes, i: int) -> at: int:
+    decreases len(aliases) - i
+    ensure i <= at and (at <= len(aliases) or at == i)
+    if i < 0 or i >= len(aliases) or strings.equalFold(aliases[i].name, name):
+        return i
+    return aliasAt(aliases, name, i + 1)
+
+# The functions of many rows in an expression, from left to right.
+fn many(e: Expr) -> List[Expr]:
+    decreases size(e)
+    match e:
+        case Given(_):
+            return []
+        case At(_):
+            return []
+        case Unary(_, a):
+            return many(a)
+        case Binary(_, a, b, _):
+            return many(a) + many(b)
+        case IsTruth(a, _, _):
+            return many(a)
+        case IsNull(a, _):
+            return many(a)
+        case Between(a, low, high, _, _, _):
+            return many(a) + many(low) + many(high)
+        case Matches(_, a, pattern, escape, _):
+            return many(a) + many(pattern) + ([] if escape is None else many(escape.value))
+        case In(a, among, _, _):
+            return many(a) + concat([many(b) for b in among], 0)
+        case Case(a, whens, other):
+            return ([] if a is None else many(a.value))
+                + concat([many(w.test) + many(w.then) for w in whens], 0)
+                + ([] if other is None else many(other.value))
+        case Cast(a, _):
+            return many(a)
+        case Call(_, args, _):
+            return concat([many(b) for b in args], 0)
+        case Many(_, _, _, _):
+            return [e]
+
+private fn concat(lists: List[List[Expr]], i: int) -> List[Expr]:
+    decreases len(lists) - i
+    if i < 0 or i >= len(lists):
+        return []
+    return lists[i] + concat(lists, i + 1)
+
+# What an expression gives for a row. Its functions of many rows work on group.
+# A place that the row does not have gives NULL.
+fn of(
+    e: Expr, row: List[record.Value], group: List[List[record.Value]]
+) -> Result[record.Value, Trouble]:
+    decreases size(e), 1, 0
+    match e:
+        case Given(v):
+            return Ok(v)
+        case At(i):
+            return Ok(row[i] if 0 <= i < len(row) else record.Null)
+        case Unary(op, a):
+            x = try of(a, row, group)
+            return Ok(unary(op, x))
+        case Binary(op, a, b, how):
+            x = try of(a, row, group)
+            if op is And and value.truth(x) == Some(false):
+                return Ok(record.Integer(0))
+            if op is Or and value.truth(x) == Some(true):
+                return Ok(record.Integer(1))
+            y = try of(b, row, group)
+            return Ok(binary(op, x, y, how))
+        case IsTruth(a, wanted, negated):
+            x = try of(a, row, group)
+            return Ok(value.truthOf((value.truth(x) == Some(wanted)) != negated))
+        case IsNull(a, negated):
+            x = try of(a, row, group)
+            return Ok(value.truthOf((x is Null) != negated))
+        case Between(a, low, high, above, below, negated):
+            x = try of(a, row, group)
+            from = try of(low, row, group)
+            to = try of(high, row, group)
+            both = joined(
+                true, compared(sql.AtLeast, x, from, above), compared(sql.AtMost, x, to, below)
+            )
+            return Ok(unary(sql.Not, both) if negated else both)
+        case Matches(how, a, pattern, escape, negated):
+            x = try of(a, row, group)
+            p = try of(pattern, row, group)
+            if escape is None:
+                return Ok(matched(how, x, p, "", negated))
+            c = try of(escape.value, row, group)
+            if c is Null:
+                return Ok(record.Null)
+            if not isOneChar(value.textOf(c)):
+                return Err(BadEscape)
+            return Ok(matched(how, x, p, value.textOf(c), negated))
+        case In(a, among, how, negated):
+            x = try of(a, row, group)
+            items = [of(b, row, group) for b in among]
+            if firstTrouble(items, 0) is Some:
+                return Err(firstTrouble(items, 0).value)
+            found = foundIn(x, items, 0, how)
+            return Ok(unary(sql.Not, found) if negated else found)
+        case Case(_, _, _):
+            return caseOf(e, 0, row, group)
+        case Cast(a, to):
+            x = try of(a, row, group)
+            return Ok(value.cast(x, to))
+        case Call(name, args, by):
+            given = [of(b, row, group) for b in args]
+            if firstTrouble(given, 0) is Some:
+                return Err(firstTrouble(given, 0).value)
+            v = functions.call(name, [there(v) for v in given], by)
+            # bind has seen to the name and the count, so nothing else goes wrong.
+            return Err(Overflow) if v is Err else Ok(v.value)
+        case Many(how, args, by, distinct):
+            if len(args) == 0:
+                return Ok(record.Integer(len(group)))
+            first = each(args[0], group, len(group))
+            second = each(args[1], group, len(group)) if len(args) > 1 else []
+            if firstTrouble(first + second, 0) is Some:
+                return Err(firstTrouble(first + second, 0).value)
+            v = totals.call(
+                how, [there(v) for v in first], [there(v) for v in second], by, distinct
+            )
+            return Err(Overflow) if v is Err else Ok(v.value)
+
 private fn unary(op: sql.UnaryOp, v: record.Value) -> record.Value:
     match op:
         case Minus:
@@ -156,7 +476,7 @@ private fn unary(op: sql.UnaryOp, v: record.Value) -> record.Value:
             return record.Null if truth is None else value.truthOf(not truth.value)
 
 private fn binary(
-    op: sql.BinaryOp, x: record.Value, y: record.Value, a: Shape, b: Shape
+    op: sql.BinaryOp, x: record.Value, y: record.Value, how: Compared
 ) -> record.Value:
     match op:
         case Or:
@@ -184,15 +504,23 @@ private fn binary(
         case Concat:
             return value.joined(x, y)
         case _:
-            return compared(op, x, y, a, b)
+            return compared(op, x, y, how)
+
+# AND if all is true, and else OR. NULL stands for what is not known.
+private fn joined(all_: bool, x: record.Value, y: record.Value) -> record.Value:
+    a = value.truth(x)
+    b = value.truth(y)
+    if a == Some(not all_) or b == Some(not all_):
+        return value.truthOf(not all_)
+    return record.Null if a is None or b is None else value.truthOf(all_)
 
 private fn compared(
-    op: sql.BinaryOp, x: record.Value, y: record.Value, a: Shape, b: Shape
+    op: sql.BinaryOp, x: record.Value, y: record.Value, how: Compared
 ) -> record.Value:
     if (x is Null or y is Null) and not (op is Is or op is IsNot):
         return record.Null
-    sides = value.sides(x, a.affinity, y, b.affinity)
-    order = value.compare(sides.left, sides.right, howOf(chosen(a.by, b.by)))
+    sides = value.sides(x, how.left, y, how.right)
+    order = value.compare(sides.left, sides.right, how.by)
     match op:
         case Differs:
             return value.truthOf(order != 0)
@@ -209,17 +537,6 @@ private fn compared(
         case _:
             return value.truthOf(order == 0)
 
-private fn howOf(by: Option[By]) -> value.Collation:
-    return by.value.how if by is Some else value.Binary
-
-# AND if all is true, and else OR. NULL stands for what is not known.
-private fn joined(all_: bool, x: record.Value, y: record.Value) -> record.Value:
-    a = value.truth(x)
-    b = value.truth(y)
-    if a == Some(not all_) or b == Some(not all_):
-        return value.truthOf(not all_)
-    return record.Null if a is None or b is None else value.truthOf(all_)
-
 private fn matched(
     how: sql.Match, v: record.Value, pattern: record.Value, escape: Bytes, negated: bool
 ) -> record.Value:
@@ -233,134 +550,91 @@ private fn matched(
 private fn isOneChar(s: Bytes) -> bool:
     return len(s) > 0 and value.charEnd(s, 0) == len(s)
 
-private fn firstProblem(items: List[Result[record.Value, Problem]], i: int) -> Option[Problem]:
+private fn firstTrouble(items: List[Result[record.Value, Trouble]], i: int) -> Option[Trouble]:
     decreases len(items) - i
     if i < 0 or i >= len(items):
         return None
-    return Some(items[i].why) if items[i] is Err else firstProblem(items, i + 1)
+    return Some(items[i].why) if items[i] is Err else firstTrouble(items, i + 1)
 
 # Whether x is one of the items from i on. NULL among them leaves it open.
 private fn foundIn(
-    x: record.Value,
-    items: List[Result[record.Value, Problem]],
-    i: int,
-    affinity: Option[value.Affinity],
-    by: Option[By]
+    x: record.Value, items: List[Result[record.Value, Trouble]], i: int, how: Compared
 ) -> record.Value:
     decreases len(items) - i
     if i < 0 or i >= len(items):
         return record.Integer(0)
-    here = compared(sql.Equal, x, there(items[i]), Shape(affinity, by), Shape(None, None))
-    return joined(false, here, foundIn(x, items, i + 1, affinity, by))
-
-# The collation for two sides: one that COLLATE gives, or else that of a column,
-# and of two such the left one.
-private fn chosen(a: Option[By], b: Option[By]) -> Option[By]:
-    if isTold(a) or not isTold(b) and a is Some:
-        return a
-    return b
-
-private fn isTold(by: Option[By]) -> bool:
-    return by is Some and by.value.told
+    here = compared(sql.Equal, x, there(items[i]), how)
+    return joined(false, here, foundIn(x, items, i + 1, how))
 
 # What a CASE gives if its WHEN before i do not hold.
 private fn caseOf(
-    e: sql.Expr, i: int, columns: List[Column], row: List[record.Value]
-) -> Result[record.Value, Problem]:
+    e: Expr, i: int, row: List[record.Value], group: List[List[record.Value]]
+) -> Result[record.Value, Trouble]:
     decreases size(e), 0, casesFrom(e, i)
-    require e is Case and len(columns) == len(row)
+    require e is Case
     match e:
         case Case(a, whens, other):
             if i < 0 or i >= len(whens):
-                return of(other.value, columns, row) if other is Some else Ok(record.Null)
-            test = try of(whens[i].test, columns, row)
+                return of(other.value, row, group) if other is Some else Ok(record.Null)
+            test = try of(whens[i].test, row, group)
             if a is None:
                 if value.truth(test) == Some(true):
-                    return of(whens[i].then, columns, row)
-                return caseOf(e, i + 1, columns, row)
-            x = try of(a.value, columns, row)
-            same = compared(
-                sql.Equal, x, test, shape(a.value, columns), shape(whens[i].test, columns)
-            )
-            if value.truth(same) == Some(true):
-                return of(whens[i].then, columns, row)
-            return caseOf(e, i + 1, columns, row)
+                    return of(whens[i].then, row, group)
+                return caseOf(e, i + 1, row, group)
+            x = try of(a.value, row, group)
+            if value.truth(compared(sql.Equal, x, test, whens[i].how)) == Some(true):
+                return of(whens[i].then, row, group)
+            return caseOf(e, i + 1, row, group)
         case _:
             return Ok(record.Null)
 
-private fn casesFrom(e: sql.Expr, i: int) -> int:
+private fn casesFrom(e: Expr, i: int) -> int:
     match e:
         case Case(_, whens, _):
             return len(whens) - i
         case _:
             return 0
 
-private fn called(
-    name: Bytes, args: List[record.Value], by: value.Collation
-) -> Result[record.Value, Problem]:
-    match functions.call(name, args, by):
-        case Ok(v):
-            return Ok(v)
-        case Err(why):
-            match why:
-                case Unknown:
-                    return Err(NoFunction(name))
-                case WrongCount:
-                    return Err(WrongCount(name))
-                case Overflow:
-                    return Err(Overflow)
-
-private fn there(v: Result[record.Value, Problem]) -> record.Value:
+private fn there(v: Result[record.Value, Trouble]) -> record.Value:
     return v.value if v is Ok else record.Null
 
-# The collation of the first argument that has one.
-private fn byOf(args: List[sql.Expr], i: int, columns: List[Column]) -> value.Collation:
-    decreases len(args) - i
-    if i < 0 or i >= len(args):
-        return value.Binary
-    by = shape(args[i], columns).by
-    return by.value.how if by is Some else byOf(args, i + 1, columns)
+# What an expression gives for each of the first n rows.
+private fn each(
+    e: Expr, rows: List[List[record.Value]], n: int
+) -> List[Result[record.Value, Trouble]]:
+    decreases size(e), 2, n
+    require n <= len(rows)
+    return [] if n <= 0 else each(e, rows, n - 1) + [of(e, rows[n - 1], [])]
 
 # The place of a column. The case of a to z does not count in names.
 fn find(columns: List[Column], table: Bytes, name: Bytes) -> at: Result[int, Problem]:
     ensure at is Err or 0 <= at.value < len(columns)
-    first = nextNamed(columns, table, name, 0)
-    if first >= len(columns):
+    first = nextNamed(columns, table, name, false, 0)
+    if first < len(columns):
+        if nextNamed(columns, table, name, false, first + 1) < len(columns):
+            return Err(Ambiguous(name))
+        return Ok(first)
+    number_ = nextNamed(columns, table, "rowid", true, 0)
+    if not isRowid(name) or number_ >= len(columns):
         return Err(NoColumn(table, name))
-    if nextNamed(columns, table, name, first + 1) < len(columns):
+    if nextNamed(columns, table, "rowid", true, number_ + 1) < len(columns):
         return Err(Ambiguous(name))
-    return Ok(first)
+    return Ok(number_)
 
-private fn nextNamed(columns: List[Column], table: Bytes, name: Bytes, i: int) -> at: int:
+private fn nextNamed(
+    columns: List[Column], table: Bytes, name: Bytes, hidden: bool, i: int
+) -> at: int:
     decreases len(columns) - i
     ensure i <= at and (at <= len(columns) or at == i)
     if i < 0 or i >= len(columns):
         return i
-    if strings.equalFold(columns[i].name, name)
+    if columns[i].hidden == hidden
+            and strings.equalFold(columns[i].name, name)
             and (table == "" or strings.equalFold(columns[i].table, table)):
         return i
-    return nextNamed(columns, table, name, i + 1)
+    return nextNamed(columns, table, name, hidden, i + 1)
 
-fn shape(e: sql.Expr, columns: List[Column]) -> Shape:
-    decreases size(e)
-    match e:
-        case Column(table, name):
-            at = find(columns, table, name)
-            if at is Err:
-                return Shape(None, None)
-            return Shape(Some(columns[at.value].affinity), Some(By(columns[at.value].by, false)))
-        case Cast(a, to):
-            return Shape(Some(value.affinityOf(to)), shape(a, columns).by)
-        case Collate(a, by):
-            how = value.collationOf(by)
-            return Shape(
-                shape(a, columns).affinity, None if how is None else Some(By(how.value, true))
-            )
-        case Unary(op, a):
-            inner = shape(a, columns).by
-            return Shape(None, inner if op is Plus or isTold(inner) else None)
-        case Binary(_, a, b):
-            found = chosen(shape(a, columns).by, shape(b, columns).by)
-            return Shape(None, found if isTold(found) else None)
-        case _:
-            return Shape(None, None)
+private fn isRowid(name: Bytes) -> bool:
+    return strings.equalFold(name, "rowid")
+        or strings.equalFold(name, "oid")
+        or strings.equalFold(name, "_rowid_")

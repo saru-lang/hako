@@ -1,0 +1,446 @@
+# What a SELECT gives. plan finds what its names mean, and run works on the rows of
+# its table.
+
+use eval
+use order
+use record
+use schema
+use sql
+use std.strings
+use table
+use totals
+use tree
+use value
+
+# at is the term that is meant, counted from 1.
+type Problem = NoTable(name: Bytes)
+    | BadTable(name: Bytes, why: table.Problem)
+    | BadFile(why: tree.Problem)
+    | BadExpression(why: eval.Problem)
+    # * without a table.
+    | NothingToShow
+    # ORDER BY or GROUP BY with the number of a column that is not there.
+    | NoPlace(at: int)
+    # HAVING without groups.
+    | NoGroups
+    # LIMIT or OFFSET with something else than a whole number.
+    | NoCount
+    | Failed(why: eval.Trouble)
+    # Several tables, queries within queries, and what puts several together.
+    | NotYet
+
+# A column of the answer, with the name that AS gives it.
+type Shown(bound: eval.Bound, name: Option[Bytes])
+
+type Sorting(expr: eval.Expr, how: order.How)
+
+# A query whose names are known. width is how many values a row of its table has.
+# grouped says that each group of rows gives one row, and without groupBy all rows
+# are one group. limit is None for all rows.
+type Plan(
+    width: int,
+    shown: List[Shown],
+    where: Option[eval.Expr],
+    grouped: bool,
+    groupBy: List[Sorting],
+    having: Option[eval.Expr],
+    orderBy: List[Sorting],
+    distinct: bool,
+    limit: Option[int],
+    offset: int
+)
+
+# Something that gives a row of the answer: a row of the table, or a group with the
+# row that stands for it.
+type Unit(row: List[record.Value], group: List[List[record.Value]])
+
+# A row of the answer, and what it is sorted by.
+type Line(values: List[record.Value], keys: List[record.Value])
+
+# The table that a query reads, and what the query calls it.
+private type Named(name: Bytes, called: Bytes)
+
+# The rows that a query gives for a file.
+fn answer(f: tree.File, q: sql.Query) -> Result[List[List[record.Value]], Problem]:
+    require tree.isSound(f)
+    match source(q):
+        case Err(why):
+            return Err(why)
+        case Ok(from):
+            if from is None:
+                p = try plan(q, [])
+                return run(p, [[]])
+            objects = schema.objects(f)
+            if objects is Err:
+                return Err(BadFile(objects.why))
+            t = table.named(objects.value, from.value.name)
+            if t is Err:
+                if t.why is Missing:
+                    return Err(NoTable(from.value.name))
+                return Err(BadTable(from.value.name, t.why))
+            p = try plan(q, table.names(t.value, from.value.called))
+            rows = table.rows(f, t.value)
+            return Err(BadFile(rows.why)) if rows is Err else run(p, rows.value)
+
+private fn source(q: sql.Query) -> Result[Option[Named], Problem]:
+    if len(q.more) > 0:
+        return Err(NotYet)
+    match q.first:
+        case Select(_, _, from, _, _, _):
+            if len(from) == 0:
+                return Ok(None)
+            if len(from) > 1:
+                return Err(NotYet)
+            match from[0].from:
+                case Table(name):
+                    called = from[0].name
+                    return Ok(Some(Named(name, name if called is None else called.value)))
+                case Below(_):
+                    return Err(NotYet)
+        case Values(_):
+            return Err(NotYet)
+
+fn plan(q: sql.Query, columns: List[eval.Column]) -> Result[Plan, Problem]:
+    match q.first:
+        case Values(_):
+            return Err(NotYet)
+        case Select(distinct, items, _, where, groupBy, having):
+            aliases = [named(i) for i in items if isNamed(i)]
+            shown = try allShown(items, columns, 0)
+            test = try maybe(where, eval.Scope(columns, aliases, false))
+            groups = try sortings(groupBy, shown, eval.Scope(columns, aliases, false), false, 0)
+            if any(len(eval.many(g.expr)) > 0 for g in groups):
+                return Err(BadExpression(eval.Misplaced("GROUP BY")))
+            grouped = len(groups) > 0 or len(manyOf(shown, [], None)) > 0
+            if having is Some and not grouped:
+                return Err(NoGroups)
+            all_ = eval.Scope(columns, aliases, grouped)
+            filter = try maybe(having, all_)
+            order_ = try sortingsOf(q.orderBy, shown, all_)
+            limit = try count(q.limit)
+            offset = try count(q.offset)
+            return Ok(
+                Plan(
+                    len(columns),
+                    shown,
+                    test,
+                    grouped,
+                    groups,
+                    filter,
+                    order_,
+                    distinct,
+                    None if limit is None or limit.value < 0 else limit,
+                    0 if offset is None or offset.value < 0 else offset.value
+                )
+            )
+
+private fn named(i: sql.Shown) -> eval.Alias:
+    match i:
+        case Item(e, name):
+            return eval.Alias("" if name is None else name.value, e)
+        case _:
+            return eval.Alias("", sql.Null)
+
+private fn isNamed(i: sql.Shown) -> bool:
+    return i is Item and i.name is Some
+
+# The columns of the answer from item i on.
+private fn allShown(
+    items: List[sql.Shown], columns: List[eval.Column], i: int
+) -> Result[List[Shown], Problem]:
+    decreases len(items) - i
+    if i < 0 or i >= len(items):
+        return Ok([])
+    here = try shownOf(items[i], columns)
+    rest = try allShown(items, columns, i + 1)
+    return Ok(here + rest)
+
+# Aliases do not count among the columns themselves.
+private fn shownOf(i: sql.Shown, columns: List[eval.Column]) -> Result[List[Shown], Problem]:
+    match i:
+        case Everything:
+            return Err(NothingToShow) if len(columns) == 0 else Ok(those(columns, None))
+        case AllOf(name):
+            found = those(columns, Some(name))
+            return Err(NoTable(name)) if len(found) == 0 else Ok(found)
+        case Item(e, name):
+            b = try bound(e, eval.Scope(columns, [], true))
+            return Ok([Shown(b, name)])
+
+private fn those(columns: List[eval.Column], of: Option[Bytes]) -> List[Shown]:
+    return [
+        Shown(eval.Bound(eval.At(i), columns[i].shape), None)
+        for i in range(len(columns))
+        if not columns[i].hidden and (of is None or strings.equalFold(columns[i].table, of.value))
+    ]
+
+private fn bound(e: sql.Expr, scope: eval.Scope) -> Result[eval.Bound, Problem]:
+    match eval.bind(e, scope):
+        case Ok(b):
+            return Ok(b)
+        case Err(why):
+            return Err(BadExpression(why))
+
+private fn maybe(e: Option[sql.Expr], scope: eval.Scope) -> Result[Option[eval.Expr], Problem]:
+    if e is None:
+        return Ok(None)
+    b = try bound(e.value, scope)
+    return Ok(Some(b.expr))
+
+# The terms of ORDER BY or GROUP BY from i on.
+private fn sortings(
+    terms: List[sql.Expr], shown: List[Shown], scope: eval.Scope, ordering: bool, i: int
+) -> Result[List[Sorting], Problem]:
+    decreases len(terms) - i
+    if i < 0 or i >= len(terms):
+        return Ok([])
+    b = try term(terms[i], shown, scope, ordering, i + 1)
+    rest = try sortings(terms, shown, scope, ordering, i + 1)
+    by = value.Binary if b.shape.by is None else b.shape.by.value.how
+    return Ok([Sorting(b.expr, order.How(by, false))] + rest)
+
+# A whole number stands for a column of the answer. In ORDER BY a name does so too,
+# even if a column of the table has that name.
+private fn term(
+    e: sql.Expr, shown: List[Shown], scope: eval.Scope, ordering: bool, at: int
+) -> Result[eval.Bound, Problem]:
+    decreases size(e)
+    match e:
+        case Collate(a, name):
+            by = value.collationOf(name)
+            if by is None:
+                return Err(BadExpression(eval.NoCollation(name)))
+            b = try term(a, shown, scope, ordering, at)
+            shape = eval.Shape(b.shape.affinity, Some(eval.By(by.value, true)))
+            return Ok(eval.Bound(b.expr, shape))
+        case _:
+            n = placeOf(e)
+            if n is Some:
+                if n.value < 1 or n.value > len(shown):
+                    return Err(NoPlace(at))
+                return Ok(shown[n.value - 1].bound)
+            name = nameOf(e)
+            if ordering and name is Some:
+                i = shownAt(shown, name.value, 0)
+                if 0 <= i < len(shown):
+                    return Ok(shown[i].bound)
+            return bound(e, scope)
+
+# The number that a term is, if it is nothing else. One of more than 32 bits is a
+# value like any other.
+private fn placeOf(e: sql.Expr) -> n: Option[int]:
+    decreases size(e)
+    ensure n is None or -0x7fffffff <= n.value <= 0x7fffffff
+    match e:
+        case Number(digits):
+            match value.leading(digits).value:
+                case Integer(whole):
+                    return Some(whole) if -0x7fffffff <= whole <= 0x7fffffff else None
+                case _:
+                    return None
+        case Unary(op, a):
+            inner = placeOf(a)
+            if inner is None or not (op is Plus or op is Minus):
+                return None
+            return Some(-inner.value if op is Minus else inner.value)
+        case _:
+            return None
+
+# The name that an expression is, if it is nothing else.
+private fn nameOf(e: sql.Expr) -> Option[Bytes]:
+    match e:
+        case Column(table_, name):
+            return Some(name) if table_ == "" else None
+        case _:
+            return None
+
+private fn shownAt(shown: List[Shown], name: Bytes, i: int) -> int:
+    decreases len(shown) - i
+    if i < 0 or i >= len(shown):
+        return i
+    if shown[i].name is Some and strings.equalFold(shown[i].name.value, name):
+        return i
+    return shownAt(shown, name, i + 1)
+
+# The functions of many rows in the order in which SQLite works on them.
+private fn manyOf(
+    shown: List[Shown], orderBy: List[Sorting], having: Option[eval.Expr]
+) -> List[eval.Expr]:
+    return manyFrom([s.bound.expr for s in shown] + [o.expr for o in orderBy], 0)
+        + ([] if having is None else eval.many(having.value))
+
+private fn manyFrom(all_: List[eval.Expr], i: int) -> List[eval.Expr]:
+    decreases len(all_) - i
+    if i < 0 or i >= len(all_):
+        return []
+    return eval.many(all_[i]) + manyFrom(all_, i + 1)
+
+private fn sortingsOf(
+    terms: List[sql.Order], shown: List[Shown], scope: eval.Scope
+) -> Result[List[Sorting], Problem]:
+    found = try sortings([t.by for t in terms], shown, scope, true, 0)
+    return Ok(
+        [
+            Sorting(found[i].expr, order.How(found[i].how.by, i < len(terms) and terms[i].down))
+            for i in range(len(found))
+        ]
+    )
+
+# The number that LIMIT or OFFSET gives.
+private fn count(e: Option[sql.Expr]) -> Result[Option[int], Problem]:
+    if e is None:
+        return Ok(None)
+    b = try bound(e.value, eval.Scope([], [], false))
+    match eval.of(b.expr, [], []):
+        case Err(why):
+            return Err(Failed(why))
+        case Ok(v):
+            match value.kept(v, value.Numeric):
+                case Integer(n):
+                    return Ok(Some(n))
+                case _:
+                    return Err(NoCount)
+
+# The rows that a plan gives for the rows of its table.
+fn run(p: Plan, rows: List[List[record.Value]]) -> Result[List[List[record.Value]], Problem]:
+    chosen = try chosenOf(p.where, [Unit(r, []) for r in rows])
+    units = try unitsOf(p, [u.row for u in chosen])
+    left = try chosenOf(p.having, units)
+    made = [line(p, u) for u in left]
+    if firstTrouble(made, 0) is Some:
+        return Err(Failed(firstTrouble(made, 0).value))
+    lines = onlyFirst(p, [lineOf(l) for l in made])
+    sorted_ = order.order([l.keys for l in lines], [o.how for o in p.orderBy])
+    all_ = [lines[i].values for i in sorted_ if 0 <= i < len(lines)]
+    from = within(p.offset, len(all_))
+    end = len(all_) if p.limit is None else from + within(p.limit.value, len(all_) - from)
+    return Ok(all_[from:end])
+
+# LIMIT holds.
+law noMore(p: Plan, rows: List[List[record.Value]]):
+    require p.limit is Some and p.limit.value >= 0 and run(p, rows) is Ok
+    ensure len(run(p, rows).value) <= p.limit.value
+
+# The units for which a condition is true, or all if there is none.
+private fn chosenOf(test: Option[eval.Expr], units: List[Unit]) -> Result[List[Unit], Problem]:
+    if test is None:
+        return Ok(units)
+    found = [eval.of(test.value, u.row, u.group) for u in units]
+    wrong = firstWrong(found, 0)
+    if wrong is Some:
+        return Err(Failed(wrong.value))
+    return Ok([u for u in units if isTrue(test.value, u)])
+
+private fn firstWrong(
+    items: List[Result[record.Value, eval.Trouble]], i: int
+) -> Option[eval.Trouble]:
+    decreases len(items) - i
+    if i < 0 or i >= len(items):
+        return None
+    return Some(items[i].why) if items[i] is Err else firstWrong(items, i + 1)
+
+private fn isTrue(test: eval.Expr, u: Unit) -> bool:
+    return value.truth(there(eval.of(test, u.row, u.group))) == Some(true)
+
+private fn there(v: Result[record.Value, eval.Trouble]) -> record.Value:
+    return v.value if v is Ok else record.Null
+
+# Each row for itself, or the groups in the order of what they are grouped by.
+private fn unitsOf(p: Plan, rows: List[List[record.Value]]) -> Result[List[Unit], Problem]:
+    if not p.grouped:
+        return Ok([Unit(r, []) for r in rows])
+    if len(p.groupBy) == 0:
+        u = try unitOf(p, rows)
+        return Ok([u])
+    keys = [valuesOf([g.expr for g in p.groupBy], Unit(r, [])) for r in rows]
+    if firstOf(keys, 0) is Some:
+        return Err(Failed(firstOf(keys, 0).value))
+    groups = order.groups([thereAll(k) for k in keys], [g.how for g in p.groupBy])
+    return allUnits(p, [[rows[i] for i in g if 0 <= i < len(rows)] for g in groups], 0)
+
+# A group stands for itself with its first row, but if min or max is asked of it,
+# with the row that has what the last of them gives. Without any row, all is NULL.
+private fn unitOf(p: Plan, group: List[List[record.Value]]) -> Result[Unit, Problem]:
+    nothing = [record.Null for i in range(p.width)]
+    found = furthestOf(manyOf(p.shown, p.orderBy, p.having))
+    if len(group) == 0:
+        return Ok(Unit(nothing, group))
+    if found is None:
+        return Ok(Unit(group[0], group))
+    match found.value:
+        case Many(how, args, by, _):
+            if len(args) == 0:
+                return Ok(Unit(group[0], group))
+            values = [eval.of(args[0], r, []) for r in group]
+            wrong = firstWrong(values, 0)
+            if wrong is Some:
+                return Err(Failed(wrong.value))
+            at = totals.furthest([there(v) for v in values], how is Largest, by)
+            return Ok(Unit(group[at] if 0 <= at < len(group) else nothing, group))
+        case _:
+            return Ok(Unit(group[0], group))
+
+# The last min or max of these.
+private fn furthestOf(many: List[eval.Expr]) -> Option[eval.Expr]:
+    those = [m for m in many if isFurthest(m)]
+    return None if len(those) == 0 else Some(those[len(those) - 1])
+
+private fn isFurthest(e: eval.Expr) -> bool:
+    match e:
+        case Many(how, _, _, _):
+            return how is Least or how is Largest
+        case _:
+            return false
+
+private fn valuesOf(exprs: List[eval.Expr], u: Unit) -> Result[List[record.Value], eval.Trouble]:
+    found = [eval.of(e, u.row, u.group) for e in exprs]
+    wrong = firstWrong(found, 0)
+    return Err(wrong.value) if wrong is Some else Ok([there(v) for v in found])
+
+private fn firstOf(
+    items: List[Result[List[record.Value], eval.Trouble]], i: int
+) -> Option[eval.Trouble]:
+    decreases len(items) - i
+    if i < 0 or i >= len(items):
+        return None
+    return Some(items[i].why) if items[i] is Err else firstOf(items, i + 1)
+
+private fn thereAll(v: Result[List[record.Value], eval.Trouble]) -> List[record.Value]:
+    return v.value if v is Ok else []
+
+private fn allUnits(
+    p: Plan, groups: List[List[List[record.Value]]], i: int
+) -> Result[List[Unit], Problem]:
+    decreases len(groups) - i
+    if i < 0 or i >= len(groups):
+        return Ok([])
+    here = try unitOf(p, groups[i])
+    rest = try allUnits(p, groups, i + 1)
+    return Ok([here] + rest)
+
+private fn line(p: Plan, u: Unit) -> Result[Line, eval.Trouble]:
+    values = try valuesOf([s.bound.expr for s in p.shown], u)
+    keys = try valuesOf([o.expr for o in p.orderBy], u)
+    return Ok(Line(values, keys))
+
+private fn firstTrouble(items: List[Result[Line, eval.Trouble]], i: int) -> Option[eval.Trouble]:
+    decreases len(items) - i
+    if i < 0 or i >= len(items):
+        return None
+    return Some(items[i].why) if items[i] is Err else firstTrouble(items, i + 1)
+
+# With DISTINCT, the lines whose values are not those of a line before.
+private fn onlyFirst(p: Plan, lines: List[Line]) -> List[Line]:
+    if not p.distinct:
+        return lines
+    hows = [order.How(byOf(s.bound.shape), false) for s in p.shown]
+    return [lines[i] for i in order.firsts([l.values for l in lines], hows) if 0 <= i < len(lines)]
+
+private fn byOf(s: eval.Shape) -> value.Collation:
+    return value.Binary if s.by is None else s.by.value.how
+
+private fn lineOf(l: Result[Line, eval.Trouble]) -> Line:
+    return l.value if l is Ok else Line([], [])
+
+private fn within(n: int, most: int) -> int:
+    return 0 if n < 0 else most if n > most else n

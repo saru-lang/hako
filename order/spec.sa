@@ -1,0 +1,114 @@
+# Puts rows in order by some of their values, and finds those that are the same.
+
+use record
+use std.slices
+use value
+
+# How one value of a key is compared.
+type How(by: value.Collation, down: bool)
+
+# Compares two keys from value i on. A key without a value there comes first.
+fn compare(a: List[record.Value], b: List[record.Value], hows: List[How], i: int) -> int:
+    decreases len(hows) - i
+    ensure -1 <= result <= 1
+    if i < 0 or i >= len(hows):
+        return 0
+    found = value.compare(at(a, i), at(b, i), hows[i].by)
+    if found == 0:
+        return compare(a, b, hows, i + 1)
+    return -found if hows[i].down else found
+
+law compareTurned(a: List[record.Value], b: List[record.Value], hows: List[How]):
+    ensure compare(a, b, hows, 0) == -compare(b, a, hows, 0)
+
+law compareGoesOn(
+    a: List[record.Value], b: List[record.Value], c: List[record.Value], hows: List[How]
+):
+    require compare(a, b, hows, 0) <= 0 and compare(b, c, hows, 0) <= 0
+    ensure compare(a, c, hows, 0) <= 0
+    ensure compare(a, b, hows, 0) == 0 and compare(b, c, hows, 0) == 0 or compare(a, c, hows, 0) < 0
+
+private fn at(key: List[record.Value], i: int) -> record.Value:
+    return key[i] if 0 <= i < len(key) else record.Null
+
+# The numbers of the keys, that of the first key first. Equal keys keep their
+# order.
+fn order(keys: List[List[record.Value]], hows: List[How]) -> o: List[int]:
+    ensure len(o) == len(keys)
+    ensure all(0 <= i < len(keys) for i in o)
+    return orderFirst(keys, hows, len(keys))
+
+# There are as many as keys, so each is there once.
+law orderHasEach(keys: List[List[record.Value]], hows: List[How], i: int):
+    require 0 <= i < len(keys)
+    ensure i in order(keys, hows)
+
+law orderGoesUp(keys: List[List[record.Value]], hows: List[How], i: int):
+    require 0 < i < len(keys)
+    a = order(keys, hows)[i - 1]
+    b = order(keys, hows)[i]
+    ensure compare(keys[a], keys[b], hows, 0) < 0
+        or compare(keys[a], keys[b], hows, 0) == 0 and a < b
+
+private fn orderFirst(keys: List[List[record.Value]], hows: List[How], n: int) -> o: List[int]:
+    decreases n
+    ensure n < 0 or len(o) == n
+    ensure all(0 <= i < n for i in o)
+    require n <= len(keys)
+    if n <= 0:
+        return []
+    done = orderFirst(keys, hows, n - 1)
+    k = place(keys, hows, done, n - 1, len(done))
+    return done[:k] + [n - 1] + done[k:]
+
+# Where key x goes among the first n of those in done: behind all that are not
+# larger.
+private fn place(
+    keys: List[List[record.Value]], hows: List[How], done: List[int], x: int, n: int
+) -> k: int:
+    decreases n
+    ensure k >= 0 and (n < 0 or k <= n)
+    require 0 <= x < len(keys) and n <= len(done) and all(0 <= i < len(keys) for i in done)
+    if n <= 0:
+        return 0
+    if compare(keys[x], keys[done[n - 1]], hows, 0) < 0:
+        return place(keys, hows, done, x, n - 1)
+    return n
+
+# The numbers of the keys in groups of equal ones, in the order of the groups. In
+# each group they go up.
+fn groups(keys: List[List[record.Value]], hows: List[How]) -> List[List[int]]:
+    return groupsFrom(keys, hows, order(keys, hows), 0)
+
+private fn groupsFrom(
+    keys: List[List[record.Value]], hows: List[How], o: List[int], i: int
+) -> List[List[int]]:
+    decreases len(o) - i
+    require all(0 <= n < len(keys) for n in o)
+    if i < 0 or i >= len(o):
+        return []
+    end = groupEnd(keys, hows, o, i + 1)
+    return [o[i:end]] + groupsFrom(keys, hows, o, end)
+
+# Where the group ends that key number i - 1 of o belongs to.
+private fn groupEnd(
+    keys: List[List[record.Value]], hows: List[How], o: List[int], i: int
+) -> end: int:
+    decreases len(o) - i
+    ensure i <= end and (end <= len(o) or end == i)
+    require all(0 <= n < len(keys) for n in o)
+    if i <= 0 or i >= len(o) or compare(keys[o[i - 1]], keys[o[i]], hows, 0) != 0:
+        return i
+    return groupEnd(keys, hows, o, i + 1)
+
+# The numbers of the keys that have no equal before them. They go up.
+fn firsts(keys: List[List[record.Value]], hows: List[How]) -> List[int]:
+    return slices.sort([g[0] for g in groups(keys, hows) if len(g) > 0])
+
+law firstsAreFirst(keys: List[List[record.Value]], hows: List[How], i: int, j: int):
+    require i in firsts(keys, hows) and 0 <= j < i
+    ensure 0 <= i < len(keys) and compare(keys[j], keys[i], hows, 0) != 0
+
+law firstsHaveAll(keys: List[List[record.Value]], hows: List[How], i: int):
+    require 0 <= i < len(keys)
+    ensure any(compare(keys[j], keys[i], hows, 0) == 0 for j in firsts(keys, hows))

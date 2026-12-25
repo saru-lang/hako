@@ -663,8 +663,6 @@ private fn worded(ts: List[words.Token], at: int, deep: int) -> r: Result[Got[Ex
         return Err(Wrong(at))
     if isKey(ts, at, "NULL"):
         return Ok(Got(Null, at + 1))
-    if isKey(ts, at, "TRUE") or isKey(ts, at, "FALSE"):
-        return Ok(Got(Number("1" if isKey(ts, at, "TRUE") else "0"), at + 1))
     if isKey(ts, at, "NOT"):
         of = try expr(ts, at + 1, comparing, deep)
         return Ok(Got(Unary(Not, of.value), of.next))

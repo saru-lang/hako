@@ -1,0 +1,185 @@
+use record
+use value
+
+impl compare(a: List[record.Value], b: List[record.Value], hows: List[How], i: int) -> int:
+    if i >= 0 and i < len(hows):
+        mut atIdx = i
+        while atIdx < len(hows):
+            invariant i <= atIdx <= len(hows)
+            invariant compare(a, b, hows, i) == compare(a, b, hows, atIdx)
+            decreases len(hows) - atIdx
+            proof:
+                if 0 <= atIdx < len(a):
+                    atIn(a, atIdx)
+                else:
+                    atOut(a, atIdx)
+                if 0 <= atIdx < len(b):
+                    atIn(b, atIdx)
+                else:
+                    atOut(b, atIdx)
+            mut found = 0
+            if 0 <= atIdx < len(a) and 0 <= atIdx < len(b):
+                found = value.compare(a[atIdx], b[atIdx], hows[atIdx].by)
+            elif 0 <= atIdx < len(a):
+                found = value.compare(a[atIdx], record.Null, hows[atIdx].by)
+            elif 0 <= atIdx < len(b):
+                found = value.compare(record.Null, b[atIdx], hows[atIdx].by)
+            else:
+                found = value.compare(record.Null, record.Null, hows[atIdx].by)
+            proof:
+                assert found == value.compare(at(a, atIdx), at(b, atIdx), hows[atIdx].by)
+            if found != 0:
+                proof:
+                    assert compare(a, b, hows, atIdx) == (-found if hows[atIdx].down else found)
+                    assert compare(a, b, hows, i) == (-found if hows[atIdx].down else found)
+                return -found if hows[atIdx].down else found
+            proof:
+                assert compare(a, b, hows, atIdx) == compare(a, b, hows, atIdx + 1)
+            atIdx += 1
+    proof:
+        assert compare(a, b, hows, i) == 0
+    return 0
+
+proof compareTurned(a: List[record.Value], b: List[record.Value], hows: List[How]):
+    compareTurnedFrom(a, b, hows, 0)
+
+proof compareTurnedFrom(a: List[record.Value], b: List[record.Value], hows: List[How], i: int):
+    ensure compare(a, b, hows, i) == -compare(b, a, hows, i)
+    decreases len(hows) - i
+    if i < 0 or i >= len(hows):
+        assert compare(a, b, hows, i) == 0
+        assert compare(b, a, hows, i) == 0
+        return
+    found = value.compare(at(a, i), at(b, i), hows[i].by)
+    other = value.compare(at(b, i), at(a, i), hows[i].by)
+    value.compareTurned(at(a, i), at(b, i), hows[i].by)
+    assert other == -found
+    if found == 0:
+        assert compare(a, b, hows, i) == compare(a, b, hows, i + 1)
+        assert compare(b, a, hows, i) == compare(b, a, hows, i + 1)
+        compareTurnedFrom(a, b, hows, i + 1)
+    elif hows[i].down:
+        assert compare(a, b, hows, i) == -found
+        assert compare(b, a, hows, i) == -other
+    else:
+        assert compare(a, b, hows, i) == found
+        assert compare(b, a, hows, i) == other
+
+proof compareGoesOn(
+    a: List[record.Value], b: List[record.Value], c: List[record.Value], hows: List[How]
+):
+    compareGoesOnFrom(a, b, c, hows, 0)
+
+proof compareGoesOnFrom(
+    a: List[record.Value], b: List[record.Value], c: List[record.Value], hows: List[How], i: int
+):
+    require compare(a, b, hows, i) <= 0 and compare(b, c, hows, i) <= 0
+    ensure compare(a, c, hows, i) <= 0
+    ensure compare(a, b, hows, i) == 0 and compare(b, c, hows, i) == 0 or compare(a, c, hows, i) < 0
+    decreases len(hows) - i
+    if i < 0 or i >= len(hows):
+        assert compare(a, b, hows, i) == 0
+        assert compare(b, c, hows, i) == 0
+        assert compare(a, c, hows, i) == 0
+        return
+    x = value.compare(at(a, i), at(b, i), hows[i].by)
+    y = value.compare(at(b, i), at(c, i), hows[i].by)
+    z = value.compare(at(a, i), at(c, i), hows[i].by)
+    if x == 0 and y == 0:
+        valueSame(at(a, i), at(b, i), at(c, i), hows[i].by)
+        assert z == 0
+        assert compare(a, b, hows, i) == compare(a, b, hows, i + 1)
+        assert compare(b, c, hows, i) == compare(b, c, hows, i + 1)
+        assert compare(a, c, hows, i) == compare(a, c, hows, i + 1)
+        compareGoesOnFrom(a, b, c, hows, i + 1)
+    elif x == 0:
+        valueEqual(at(a, i), at(b, i), at(c, i), hows[i].by)
+        assert z == y
+        if hows[i].down:
+            assert compare(a, c, hows, i) == -y
+            assert compare(b, c, hows, i) == -y
+        else:
+            assert compare(a, c, hows, i) == y
+            assert compare(b, c, hows, i) == y
+        assert compare(a, c, hows, i) <= 0
+        assert compare(a, c, hows, i) < 0
+    elif y == 0:
+        valueEqual(at(b, i), at(c, i), at(a, i), hows[i].by)
+        value.compareTurned(at(a, i), at(b, i), hows[i].by)
+        value.compareTurned(at(a, i), at(c, i), hows[i].by)
+        assert value.compare(at(b, i), at(a, i), hows[i].by) == -x
+        assert value.compare(at(c, i), at(a, i), hows[i].by) == -z
+        assert z == x
+        if hows[i].down:
+            assert compare(a, c, hows, i) == -x
+            assert compare(a, b, hows, i) == -x
+        else:
+            assert compare(a, c, hows, i) == x
+            assert compare(a, b, hows, i) == x
+        assert compare(a, c, hows, i) <= 0
+        assert compare(a, c, hows, i) < 0
+    elif hows[i].down:
+        value.compareTurned(at(a, i), at(b, i), hows[i].by)
+        value.compareTurned(at(b, i), at(c, i), hows[i].by)
+        value.compareTurned(at(a, i), at(c, i), hows[i].by)
+        assert x > 0 and y > 0
+        assert value.compare(at(b, i), at(a, i), hows[i].by) < 0
+        assert value.compare(at(c, i), at(b, i), hows[i].by) < 0
+        value.compareGoesOn(at(c, i), at(b, i), at(a, i), hows[i].by)
+        assert value.compare(at(c, i), at(a, i), hows[i].by) < 0
+        assert z > 0
+        assert compare(a, b, hows, i) == -x
+        assert compare(b, c, hows, i) == -y
+        assert compare(a, c, hows, i) == -z
+        assert compare(a, c, hows, i) < 0
+    else:
+        assert x < 0 and y < 0
+        value.compareGoesOn(at(a, i), at(b, i), at(c, i), hows[i].by)
+        assert z < 0
+        assert compare(a, b, hows, i) == x
+        assert compare(b, c, hows, i) == y
+        assert compare(a, c, hows, i) == z
+        assert compare(a, c, hows, i) < 0
+
+proof valueSame(a: record.Value, b: record.Value, c: record.Value, by: value.Collation):
+    require value.compare(a, b, by) == 0 and value.compare(b, c, by) == 0
+    ensure value.compare(a, c, by) == 0
+    value.compareGoesOn(a, b, c, by)
+    value.compareTurned(c, b, by)
+    value.compareTurned(b, a, by)
+    value.compareTurned(a, c, by)
+    assert value.compare(c, b, by) == 0 and value.compare(b, a, by) == 0
+    value.compareGoesOn(c, b, a, by)
+    assert value.compare(c, a, by) <= 0
+    assert value.compare(a, c, by) <= 0
+    assert value.compare(a, c, by) == 0
+
+proof valueEqual(a: record.Value, b: record.Value, c: record.Value, by: value.Collation):
+    require value.compare(a, b, by) == 0
+    ensure value.compare(a, c, by) == value.compare(b, c, by)
+    v = value.compare(b, c, by)
+    assert -1 <= v and v <= 1
+    if v < 0:
+        value.compareGoesOn(a, b, c, by)
+        assert value.compare(a, c, by) == -1
+        assert v == -1
+    elif v > 0:
+        value.compareTurned(b, c, by)
+        value.compareTurned(a, b, by)
+        value.compareTurned(a, c, by)
+        assert value.compare(c, b, by) == -v
+        assert value.compare(b, a, by) == 0
+        value.compareGoesOn(c, b, a, by)
+        assert value.compare(c, a, by) == -1
+        assert value.compare(a, c, by) == 1
+        assert v == 1
+    else:
+        value.compareGoesOn(a, b, c, by)
+        value.compareTurned(c, b, by)
+        value.compareTurned(b, a, by)
+        value.compareTurned(a, c, by)
+        assert value.compare(c, b, by) == 0 and value.compare(b, a, by) == 0
+        value.compareGoesOn(c, b, a, by)
+        assert value.compare(c, a, by) <= 0
+        assert value.compare(a, c, by) <= 0
+        assert value.compare(a, c, by) == 0

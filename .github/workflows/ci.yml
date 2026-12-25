@@ -53,3 +53,4 @@ jobs:
           sh tests/sqlite.sh
           sh tests/sql.sh
           sh tests/values.sh
+          sh tests/select.sh

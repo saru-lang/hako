@@ -1,0 +1,435 @@
+use eval
+use record
+use schema
+use sql
+use std.slices
+use std.strings
+use tree
+use value
+
+impl namedFrom(objects: List[schema.Object], name: Bytes, i: int) -> Result[Table, Problem]:
+    if i < 0 or i >= len(objects):
+        return Err(Missing)
+    mut at = i
+    while at < len(objects):
+        invariant 0 <= i and i <= at and at <= len(objects)
+        invariant namedFrom(objects, name, i) == namedFrom(objects, name, at)
+        decreases len(objects) - at
+        o = objects[at].clone()
+        if strings.equalFold(o.name, name) and (o.kind == "table" or o.kind == "view"):
+            if o.kind == "view":
+                proof:
+                    assert namedFrom(objects, name, at) == Err(IsView)
+                return Err(IsView)
+            proof:
+                assert not (
+                    not strings.equalFold(o.name, name) or o.kind != "table" and o.kind != "view"
+                )
+            match sql.read(o.sql):
+                case Err(_):
+                    proof:
+                        assert namedFrom(objects, name, at) == Err(NotYet)
+                    return Err(NotYet)
+                case Ok(commands):
+                    if len(commands) != 1:
+                        proof:
+                            assert namedFrom(objects, name, at) == Err(NotYet)
+                        return Err(NotYet)
+                    proof:
+                        assert namedFrom(objects, name, at) == made(commands[0], o.root)
+                    return made(commands[0], o.root)
+        proof:
+            assert not strings.equalFold(o.name, name) or o.kind != "table" and o.kind != "view"
+            assert namedFrom(objects, name, at) == namedFrom(objects, name, at + 1)
+        at += 1
+    proof:
+        assert namedFrom(objects, name, at) == Err(Missing)
+    return Err(Missing)
+
+impl made(command: sql.Command, root: int) -> Result[Table, Problem]:
+    match command:
+        case CreateTable(_, _, defs, rules, withoutRowid, strict):
+            mut columns: List[Option[Column]] = []
+            for i in range(len(defs)):
+                invariant columns == [column(d, strict) for d in defs[:i]]
+                columns.push(column(defs[i], strict))
+            proof:
+                assert columns == [column(d, strict) for d in defs]
+            mut bad = false
+            for i in range(len(columns)):
+                invariant bad == any(c is None for c in columns[:i])
+                if columns[i] is None:
+                    bad = true
+            if bad:
+                proof:
+                    assert any(c is None for c in columns)
+                return Err(NotYet)
+            mut known: List[Column] = []
+            for i in range(len(columns)):
+                invariant known == [c.value for c in columns[:i] if c is Some]
+                if columns[i] is Some:
+                    known.push(columns[i].value.clone())
+            proof:
+                assert known == [c.value for c in columns if c is Some]
+            keys = keysOf(defs, rules, known)
+            if keys is None:
+                return Err(NotYet)
+            proof:
+                assert len(known) == len(known)
+            if withoutRowid:
+                order = onlyFirst(keys.value, len(keys.value))
+                mut places: List[int] = []
+                for i in range(len(known)):
+                    invariant places == [placeOf(order, j, len(known)) for j in range(i)]
+                    places.push(placeOf(order, i, len(known)))
+                proof:
+                    assert places == [placeOf(order, i, len(known)) for i in range(len(known))]
+                    assert len(places) == len(known)
+                return Ok(Table(root, known, None, places, false))
+            alias = aliasOf(defs, rules, keys.value)
+            mut places: List[int] = []
+            for i in range(len(known)):
+                invariant places == [j for j in range(i)]
+                places.push(i)
+            proof:
+                assert places == [i for i in range(len(known))]
+                assert len(places) == len(known)
+            return Ok(Table(root, known, alias, places, true))
+        case _:
+            return Err(NotYet)
+
+impl column(d: sql.ColumnDef, strict: bool) -> Option[Column]:
+    affinity = value.Raw
+        if strict and strings.equalFold(d.kind, "ANY")
+        else value.affinityOf(d.kind)
+    by = collationOf(d.rules, len(d.rules))
+    if by is None:
+        return None
+    mut generated = false
+    for i in range(len(d.rules)):
+        invariant generated == any(r is Generated for r in d.rules[:i])
+        if d.rules[i] is Generated:
+            generated = true
+    proof:
+        assert generated == any(r is Generated for r in d.rules)
+    if generated:
+        return None
+    return Some(Column(d.name.own(), affinity, by.value, otherOf(d.rules, affinity, len(d.rules))))
+
+impl constant(e: sql.Expr) -> record.Value:
+    match eval.bind(e, eval.Scope([], [], false)):
+        case Ok(bound):
+            match eval.of(bound.expr, [], []):
+                case Ok(v):
+                    return v
+                case Err(_):
+                    return record.Null
+        case Err(_):
+            return record.Null
+
+impl keysOf(
+    defs: List[sql.ColumnDef], rules: List[sql.TableRule], columns: List[Column]
+) -> Option[List[Key]]:
+    told = keyRule(rules, 0)
+    if told is None:
+        mut out: List[Key] = []
+        for i in range(len(columns)):
+            invariant out
+                == [
+                    Key(j, columns[j].by)
+                    for j in range(i)
+                    if j < len(defs) and any(r is PrimaryKey for r in defs[j].rules)
+                ]
+            if i < len(defs):
+                mut found = false
+                for k in range(len(defs[i].rules)):
+                    invariant found == any(r is PrimaryKey for r in defs[i].rules[:k])
+                    if defs[i].rules[k] is PrimaryKey:
+                        found = true
+                proof:
+                    assert found == any(r is PrimaryKey for r in defs[i].rules)
+                if found:
+                    out.push(Key(i, columns[i].by))
+        proof:
+            assert out
+                == [
+                    Key(i, columns[i].by)
+                    for i in range(len(columns))
+                    if i < len(defs) and any(r is PrimaryKey for r in defs[i].rules)
+                ]
+        return Some(out)
+    mut keys: List[Option[Key]] = []
+    for i in range(len(told.value)):
+        invariant keys == [key(k, columns) for k in told.value[:i]]
+        keys.push(key(told.value[i], columns))
+    proof:
+        assert keys == [key(k, columns) for k in told.value]
+    mut out: List[Key] = []
+    mut bad = false
+    for i in range(len(keys)):
+        invariant bad == any(k is None for k in keys[:i])
+        invariant out == [k.value for k in keys[:i] if k is Some]
+        if keys[i] is None:
+            bad = true
+        else:
+            out.push(keys[i].value.clone())
+    if bad:
+        proof:
+            assert any(k is None for k in keys)
+        return None
+    proof:
+        assert out == [k.value for k in keys if k is Some]
+    return Some(out)
+
+impl keyRule(rules: List[sql.TableRule], i: int) -> Option[List[sql.Key]]:
+    if i < 0 or i >= len(rules):
+        return None
+    mut at = i
+    while at < len(rules):
+        invariant 0 <= i and i <= at and at <= len(rules)
+        invariant keyRule(rules, i) == keyRule(rules, at)
+        decreases len(rules) - at
+        match rules[at]:
+            case PrimaryKeys(keys, _):
+                proof:
+                    assert keyRule(rules, at) == Some(keys)
+                return Some(keys.clone())
+            case _:
+                proof:
+                    assert keyRule(rules, at) == keyRule(rules, at + 1)
+        at += 1
+    proof:
+        assert keyRule(rules, at) == None
+    return None
+
+impl onlyFirst(keys: List[Key], n: int) -> List[Key]:
+    if n <= 0:
+        return []
+    mut out: List[Key] = []
+    for i in range(n):
+        invariant out == onlyFirst(keys, i)
+        if not slices.contains(out, keys[i]):
+            proof:
+                assert slices.contains(out, keys[i]) == (keys[i] in out)
+                assert (keys[i] in onlyFirst(keys, i)) == slices.contains(out, keys[i])
+                assert onlyFirst(keys, i + 1) == onlyFirst(keys, i) + [keys[i]]
+            out.push(keys[i].clone())
+        else:
+            proof:
+                assert slices.contains(out, keys[i]) == (keys[i] in out)
+                assert (keys[i] in onlyFirst(keys, i)) == slices.contains(out, keys[i])
+                assert onlyFirst(keys, i + 1) == onlyFirst(keys, i)
+    return out
+
+impl placeOf(keys: List[Key], i: int, count: int) -> int:
+    at = keyAt(keys, i, 0)
+    if at < len(keys):
+        return at
+    mut extra = 0
+    if i > 0:
+        for j in range(i):
+            invariant 0 <= extra and extra <= j
+            invariant extra == sum(1 if keyAt(keys, k, 0) >= len(keys) else 0 for k in range(j))
+            if keyAt(keys, j, 0) >= len(keys):
+                extra += 1
+    return len(keys) + extra
+
+impl aliasOf(defs: List[sql.ColumnDef], rules: List[sql.TableRule], keys: List[Key]) -> Option[int]:
+    if len(keys) != 1:
+        return None
+    at = keys[0].at
+    if at < 0 or at >= len(defs) or not strings.equalFold(defs[at].kind, "INTEGER"):
+        return None
+    if keyRule(rules, 0) is None:
+        mut down = false
+        for i in range(len(defs[at].rules)):
+            invariant down == any(r is PrimaryKey and r.down for r in defs[at].rules[:i])
+            if defs[at].rules[i] is PrimaryKey and defs[at].rules[i].down:
+                down = true
+        proof:
+            assert down == any(r is PrimaryKey and r.down for r in defs[at].rules)
+        if down:
+            return None
+    return Some(at)
+
+impl names(t: Table, called: Bytes) -> List[eval.Column]:
+    mut out: List[eval.Column] = []
+    for i in range(len(t.columns)):
+        invariant out
+            == [
+                eval.Column(
+                    called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false
+                )
+                for c in t.columns[:i]
+            ]
+        out.push(
+            eval.Column(
+                called.own(),
+                t.columns[i].name.own(),
+                eval.Shape(Some(t.columns[i].affinity), Some(eval.By(t.columns[i].by, false))),
+                false
+            )
+        )
+    proof:
+        assert out
+            == [
+                eval.Column(
+                    called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false
+                )
+                for c in t.columns
+            ]
+    if t.numbered:
+        out.push(eval.Column(called.own(), "rowid", eval.Shape(Some(value.Whole), None), true))
+    return out
+
+impl rows(f: tree.File, t: Table) -> Result[List[List[record.Value]], tree.Problem]:
+    found = try tree.rows(f, t.root, t.numbered)
+    proof:
+        assert tree.rows(f, t.root, t.numbered) is Ok
+        assert found == tree.rows(f, t.root, t.numbered).value
+    mut out: List[List[record.Value]] = []
+    for i in range(len(found)):
+        invariant out == firstRows(t, found, i)
+        invariant not any(record.read(row.record) is None for row in found[:i])
+        values = record.read(found[i].record)
+        if values is None:
+            proof:
+                assert record.read(found[i].record) is None
+                assert any(record.read(row.record) is None for row in found)
+                assert any(
+                    record.read(row.record) is None
+                    for row in tree.rows(f, t.root, t.numbered).value
+                )
+            return Err(tree.Damaged(t.root))
+        proof:
+            assert record.read(found[i].record) is Some
+            assert there(record.read(found[i].record)) == values.value
+            assert firstRows(t, found, i + 1)
+                == firstRows(t, found, i)
+                    + [row(t, found[i].id, there(record.read(found[i].record)))]
+        out.push(row(t, found[i].id, values.value))
+    proof:
+        assert out == firstRows(t, found, len(found))
+        assert not any(record.read(row.record) is None for row in found)
+        assert not any(
+            record.read(row.record) is None for row in tree.rows(f, t.root, t.numbered).value
+        )
+        assert out
+            == firstRows(
+                t,
+                tree.rows(f, t.root, t.numbered).value,
+                len(tree.rows(f, t.root, t.numbered).value)
+            )
+    return Ok(out)
+
+impl firstRows(t: Table, found: List[tree.Row], n: int) -> List[List[record.Value]]:
+    if n <= 0:
+        return []
+    mut out: List[List[record.Value]] = []
+    for i in range(n):
+        invariant out == firstRows(t, found, i)
+        out.push(row(t, found[i].id, there(record.read(found[i].record))))
+    return out
+
+impl there(take r: Option[List[record.Value]]) -> List[record.Value]:
+    match take r:
+        case Some(value):
+            return value
+        case None:
+            return []
+
+impl row(t: Table, id: int, values: List[record.Value]) -> List[record.Value]:
+    mut out: List[record.Value] = []
+    for i in range(len(t.columns)):
+        invariant out == [valueAt(t, k, id, values) for k in range(i)]
+        out.push(valueAt(t, i, id, values))
+    proof:
+        assert out == [valueAt(t, i, id, values) for i in range(len(t.columns))]
+    if t.numbered:
+        out.push(record.Integer(id))
+    return out
+
+proof rowFits(t: Table, called: Bytes, id: int, values: List[record.Value]):
+    assert len(row(t, id, values))
+        == len([valueAt(t, i, id, values) for i in range(len(t.columns))])
+            + (1 if t.numbered else 0)
+    assert len(names(t, called))
+        == len(
+            [
+                eval.Column(
+                    called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false
+                )
+                for c in t.columns
+            ]
+        )
+            + (1 if t.numbered else 0)
+    rangeValueAtLen(t, id, values, len(t.columns))
+    columnListLen(t, called, len(t.columns))
+    assert len([valueAt(t, i, id, values) for i in range(len(t.columns))]) == len(t.columns)
+    assert len(
+        [
+            eval.Column(
+                called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false
+            )
+            for c in t.columns
+        ]
+    )
+        == len(t.columns)
+    assert len(row(t, id, values)) == len(names(t, called))
+
+proof rangeValueAtLen(t: Table, id: int, values: List[record.Value], n: int):
+    require 0 <= n and n <= len(t.columns)
+    ensure len([valueAt(t, i, id, values) for i in range(n)]) == n
+    decreases n
+    if n > 0:
+        rangeValueAtLen(t, id, values, n - 1)
+        assert [valueAt(t, i, id, values) for i in range(n)]
+            == [valueAt(t, i, id, values) for i in range(n - 1)] + [valueAt(t, n - 1, id, values)]
+
+proof columnListLen(t: Table, called: Bytes, n: int):
+    require 0 <= n and n <= len(t.columns)
+    ensure len(
+        [
+            eval.Column(
+                called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false
+            )
+            for c in t.columns[:n]
+        ]
+    )
+        == n
+    decreases n
+    if n > 0:
+        columnListLen(t, called, n - 1)
+        assert [
+            eval.Column(
+                called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false
+            )
+            for c in t.columns[:n]
+        ]
+            == [
+                eval.Column(
+                    called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false
+                )
+                for c in t.columns[:n - 1]
+            ]
+                + [
+                    eval.Column(
+                        called,
+                        t.columns[n - 1].name,
+                        eval.Shape(
+                            Some(t.columns[n - 1].affinity),
+                            Some(eval.By(t.columns[n - 1].by, false))
+                        ),
+                        false
+                    )
+                ]
+
+impl valueAt(t: Table, i: int, id: int, values: List[record.Value]) -> record.Value:
+    if t.alias == Some(i):
+        return record.Integer(id)
+    at = t.places[i]
+    if at < 0 or at >= len(values):
+        return t.columns[i].other.clone()
+    if values[at] is Integer and t.columns[i].affinity is Floating:
+        return value.kept(values[at], value.Floating)
+    return values[at].clone()

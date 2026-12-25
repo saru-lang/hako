@@ -9,32 +9,13 @@ type Problem = Unknown
     # The size of the least Integer is no Integer.
     | Overflow
 
-# What a function gives for its arguments. by is how it compares text, if it does.
-fn call(
-    name: Bytes, args: List[record.Value], by: value.Collation
-) -> Result[record.Value, Problem]:
+# What is wrong with a call of a function by its name and how many arguments it
+# has.
+fn flaw(name: Bytes, count: int) -> Option[Problem]:
     called = strings.toLower(name)
     if not isKnown(called):
-        return Err(Unknown)
-    if not takes(called, len(args)):
-        return Err(WrongCount)
-    if called == "abs":
-        return size_(args[0])
-    if called == "min" or called == "max":
-        return Ok(record.Null if hasNull(args) else furthest(args, 1, args[0], called == "max", by))
-    if called == "coalesce" or called == "ifnull":
-        return Ok(firstThere(args, 0))
-    if called == "iif":
-        return Ok(args[1] if value.truth(args[0]) == Some(true) else args[2])
-    if called == "nullif":
-        return Ok(record.Null if isEqual(args[0], args[1], by) else args[0])
-    if called == "typeof":
-        return Ok(record.Text(kindOf(args[0])))
-    if called == "hex":
-        return Ok(record.Text(hexOf(value.textOf(args[0]))))
-    if hasNull(args):
-        return Ok(record.Null)
-    return Ok(ofText(called, args))
+        return Some(Unknown)
+    return None if takes(called, count) else Some(WrongCount)
 
 private fn isKnown(called: Bytes) -> bool:
     return called
@@ -72,6 +53,31 @@ private fn takes(called: Bytes, n: int) -> bool:
     if called == "trim" or called == "ltrim" or called == "rtrim":
         return n == 1 or n == 2
     return n == 1
+
+# What a function gives for its arguments. by is how it compares text, if it does.
+fn call(
+    name: Bytes, args: List[record.Value], by: value.Collation
+) -> Result[record.Value, Problem]:
+    if flaw(name, len(args)) is Some:
+        return Err(flaw(name, len(args)).value)
+    called = strings.toLower(name)
+    if called == "abs":
+        return size_(args[0])
+    if called == "min" or called == "max":
+        return Ok(record.Null if hasNull(args) else furthest(args, 1, args[0], called == "max", by))
+    if called == "coalesce" or called == "ifnull":
+        return Ok(firstThere(args, 0))
+    if called == "iif":
+        return Ok(args[1] if value.truth(args[0]) == Some(true) else args[2])
+    if called == "nullif":
+        return Ok(record.Null if isEqual(args[0], args[1], by) else args[0])
+    if called == "typeof":
+        return Ok(record.Text(kindOf(args[0])))
+    if called == "hex":
+        return Ok(record.Text(hexOf(value.textOf(args[0]))))
+    if hasNull(args):
+        return Ok(record.Null)
+    return Ok(ofText(called, args))
 
 private fn size_(v: record.Value) -> Result[record.Value, Problem]:
     match v:
