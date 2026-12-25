@@ -1,0 +1,641 @@
+use real
+use record
+use std.math.big
+use std.math.bits
+use std.strconv
+use std.strings
+
+impl spacesEnd(s: Bytes, i: int) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and isSpace(s[at]):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant spacesEnd(s, i) == spacesEnd(s, at)
+        decreases len(s) - at
+        proof:
+            assert spacesEnd(s, at) == spacesEnd(s, at + 1)
+        at += 1
+    proof:
+        assert spacesEnd(s, at) == at
+        assert spacesEnd(s, i) == at
+    return at
+
+impl digitsEnd(s: Bytes, i: int) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and strconv.isDigit(s[at]):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant digitsEnd(s, i) == digitsEnd(s, at)
+        decreases len(s) - at
+        proof:
+            assert digitsEnd(s, at) == digitsEnd(s, at + 1)
+        at += 1
+    proof:
+        assert digitsEnd(s, at) == at
+        assert digitsEnd(s, i) == at
+    return at
+
+impl textOf(v: record.Value) -> Bytes:
+    match v:
+        case Null:
+            return ""
+        case Integer(n):
+            return strconv.intText(n)
+        case Real(x):
+            return realText(x)
+        case Text(s):
+            return s.own()
+        case Blob(s):
+            return s.own()
+
+impl realText(x: float) -> Bytes:
+    word: u64 = float.bits(x)
+    proof:
+        worthFormula(x)
+        assert 0 <= word and word < 0x10000000000000000
+    magnitude = word % 0x8000000000000000
+    if magnitude == real.endless:
+        proof:
+            assert real.isInfinite(x)
+            if word < 0x8000000000000000:
+                assert real.worth(x) > 0
+            else:
+                assert real.worth(x) < 0
+        if word < 0x8000000000000000:
+            return "Inf"
+        return "-Inf"
+    if magnitude == 0:
+        proof:
+            assert real.worth(x) == 0
+        return "0.0"
+    found = real.digitsOf(x, 15)
+    body = sizeText(found)
+    if word >= 0x8000000000000000:
+        proof:
+            assert real.worth(x) < 0
+        mut out: Bytes = []
+        out.push('-')
+        out.append(body)
+        proof:
+            assert out == "-" + body
+        return out
+    proof:
+        assert real.worth(x) > 0
+    return body
+
+impl sizeText(found: real.Digits) -> Bytes:
+    digits = strconv.intText(found.digits)
+    power = found.power
+    if power < -4 or power >= 15:
+        mut size: Bytes = []
+        if power < -9223372036854775807:
+            proof:
+                assert power == least
+                assert real.magnitude(power) == -least
+                assert strconv.intText(-least) == "9223372036854775808"
+            size.append("9223372036854775808")
+            proof:
+                assert size == strconv.intText(real.magnitude(power))
+                assert len(size) == 19
+        else:
+            mag = -power if power < 0 else power
+            proof:
+                assert mag == real.magnitude(power)
+            size = strconv.intText(mag)
+            proof:
+                assert size == strconv.intText(real.magnitude(power))
+        mut out: Bytes = []
+        out.append(digits[:1])
+        out.push('.')
+        out.append("0" if len(digits) <= 1 else digits[1:])
+        out.append("e-" if power < 0 else "e+")
+        part = paddedSize(size)
+        out.append(part)
+        proof:
+            assert part == ("0" + size if len(size) == 1 else size)
+            assert out
+                == digits[:1]
+                    + "."
+                    + ("0" if len(digits) <= 1 else digits[1:])
+                    + ("e-" if power < 0 else "e+")
+                    + ("0" + size if len(size) == 1 else size)
+        return out
+    if power < 0:
+        mut out: Bytes = []
+        out.append("0.")
+        z = zeros(-power - 1)
+        out.append(z)
+        out.append(digits)
+        proof:
+            assert out == "0." + zeros(-power - 1) + digits
+        return out
+    if len(digits) <= power + 1:
+        mut out: Bytes = []
+        out.append(digits)
+        out.append(zeros(power + 1 - len(digits)))
+        out.append(".0")
+        proof:
+            assert out == digits + zeros(power + 1 - len(digits)) + ".0"
+        return out
+    mut out: Bytes = []
+    out.append(digits[:power + 1])
+    out.push('.')
+    out.append(digits[power + 1:])
+    proof:
+        assert out == digits[:power + 1] + "." + digits[power + 1:]
+    return out
+
+fn paddedSize(size: Bytes) -> Bytes:
+    ensure result == ("0" + size if len(size) == 1 else size)
+    if len(size) == 1:
+        mut out: Bytes = []
+        out.push('0')
+        out.append(size)
+        proof:
+            assert out == "0" + size
+        return out
+    proof:
+        assert len(size) != 1
+    return size.own()
+
+impl zeros(n: int) -> Bytes:
+    mut out: Bytes = []
+    mut i = 0
+    while i < n:
+        invariant 0 <= i and i <= n
+        invariant out == ['0' for _ in range(i)]
+        decreases n - i
+        proof:
+            assert ['0' for _ in range(i + 1)] == ['0' for _ in range(i)] + ['0']
+        out.push('0')
+        i += 1
+    return out
+
+impl truncated(x: float) -> int:
+    wordU: u64 = float.bits(x)
+    proof:
+        assert 0 <= wordU and wordU < 0x10000000000000000
+        assert wordU == float.bits(x)
+    sizeU: u64 = wordU % 0x8000000000000000
+    proof:
+        assert sizeU <= 0x7fffffffffffffff
+    size: int = sizeU
+    e = size // 0x10000000000000
+    m = size % 0x10000000000000
+    if e == 0:
+        proof:
+            truncatedZero(x, float.bits(x), size, e, m)
+        return 0
+    if e == 2047:
+        proof:
+            truncatedHuge(x, float.bits(x), size, e, m)
+        if wordU >= 0x8000000000000000:
+            proof:
+                assert -9223372036854775807 - 1 == least
+            return -9223372036854775807 - 1
+        return most
+    shift = e - 1075
+    if shift >= 0:
+        if shift >= 11:
+            proof:
+                truncatedLeft(x, float.bits(x), size, e, m, shift)
+            if wordU >= 0x8000000000000000:
+                proof:
+                    assert -9223372036854775807 - 1 == least
+                return -9223372036854775807 - 1
+            return most
+        proof:
+            truncatedSmallLeft(x, float.bits(x), size, e, m, shift)
+            assert m + 0x10000000000000 < 0x20000000000000
+            bits.twoGrows(shift, 10)
+            assert bits.two(shift) <= bits.two(10)
+            assert bits.two(10) == 0x400
+            assert (m + 0x10000000000000) * bits.two(shift) < 0x20000000000000 * 0x400
+            assert 0x20000000000000 * 0x400 == 0x8000000000000000
+            assert (m + 0x10000000000000) * bits.two(shift) <= 0x7fffffffffffffff
+        mag = (m + 0x10000000000000) << shift
+        if wordU >= 0x8000000000000000:
+            return -mag
+        return mag
+    d = -shift
+    proof:
+        truncatedRight(x, float.bits(x), size, e, m, d)
+    if d >= 64:
+        proof:
+            assert m + 0x10000000000000 < 0x20000000000000
+            bits.twoAdds(53, 11)
+            assert bits.two(53) == 0x20000000000000
+            assert bits.two(53) < bits.two(64)
+            bits.twoGrows(64, d)
+            assert bits.two(64) <= bits.two(d)
+            assert m + 0x10000000000000 < bits.two(d)
+            bits.divided(m + 0x10000000000000, bits.two(d), 0, m + 0x10000000000000)
+            assert (m + 0x10000000000000) // bits.two(d) == 0
+        return 0
+    if d >= 53:
+        proof:
+            assert m + 0x10000000000000 < 0x20000000000000
+            bits.twoAdds(53, 11)
+            assert bits.two(53) == 0x20000000000000
+            bits.twoGrows(53, d)
+            assert bits.two(53) <= bits.two(d)
+            assert m + 0x10000000000000 < bits.two(d)
+            bits.divided(m + 0x10000000000000, bits.two(d), 0, m + 0x10000000000000)
+            assert (m + 0x10000000000000) // bits.two(d) == 0
+        return 0
+    proof:
+        assert 1 <= d and d <= 52
+        assert 1 << d == bits.two(d)
+        assert 1 << d > 0
+    mag = (m + 0x10000000000000) // (1 << d)
+    proof:
+        assert mag == (m + 0x10000000000000) // bits.two(d)
+    if wordU >= 0x8000000000000000:
+        return -mag
+    return mag
+
+impl shortened(v: record.Value) -> record.Value:
+    copy = v.clone()
+    match v:
+        case Real(x):
+            n = truncated(x)
+            wordU: u64 = float.bits(x)
+            proof:
+                assert 0 <= wordU and wordU < 0x10000000000000000
+                assert wordU == float.bits(x)
+            sizeU: u64 = wordU % 0x8000000000000000
+            proof:
+                assert sizeU <= 0x7fffffffffffffff
+            size: int = sizeU
+            e = size // 0x10000000000000
+            m = size % 0x10000000000000
+            mut integral = false
+            if size == 0:
+                integral = true
+            elif e == 0 or e == 2047:
+                integral = false
+            elif e >= 1075:
+                integral = true
+            else:
+                d = 1075 - e
+                if d >= 53:
+                    integral = false
+                else:
+                    proof:
+                        assert 1 <= d and d <= 52
+                        assert 1 << d == bits.two(d)
+                        assert 1 << d > 0
+                    integral = (m + 0x10000000000000) % (1 << d) == 0
+                    proof:
+                        assert integral == ((m + 0x10000000000000) % bits.two(d) == 0)
+            proof:
+                assert integral
+                    == (
+                        size == 0
+                            or (
+                                e != 0
+                                    and e != 2047
+                                    and (
+                                        e >= 1075
+                                            or (
+                                                e < 1075
+                                                    and (
+                                                        1075 - e < 53
+                                                            and (m + 0x10000000000000)
+                                                                    % bits.two(1075 - e)
+                                                                == 0
+                                                    )
+                                            )
+                                    )
+                            )
+                    )
+            if integral and -0x8000000000000 <= n and n < 0x8000000000000:
+                proof:
+                    shortenedReal(x, float.bits(x), size, e, m, n, integral)
+                return record.Integer(n)
+            proof:
+                shortenedReal(x, float.bits(x), size, e, m, n, integral)
+            return copy
+        case _:
+            return copy
+
+impl compare(a: record.Value, b: record.Value, by: Collation) -> int:
+    ra = rank(a)
+    rb = rank(b)
+    if ra != rb:
+        proof:
+            assert compare(a, b, by) == (-1 if ra < rb else 1)
+        return -1 if ra < rb else 1
+    proof:
+        assert ra == rb
+    match a:
+        case Null:
+            proof:
+                assert compare(a, b, by) == 0
+            return 0
+        case Integer(n):
+            match b:
+                case Integer(m):
+                    proof:
+                        assert real.worthOfWhole(n) == n * bits.two(1074)
+                        assert real.worthOfWhole(m) == m * bits.two(1074)
+                        assert (real.worthOfWhole(n) < real.worthOfWhole(m)) == (n < m)
+                        assert (real.worthOfWhole(n) > real.worthOfWhole(m)) == (n > m)
+                        if n < m:
+                            assert order(real.worthOfWhole(n), real.worthOfWhole(m)) == -1
+                        elif n > m:
+                            assert order(real.worthOfWhole(n), real.worthOfWhole(m)) == 1
+                        else:
+                            assert order(real.worthOfWhole(n), real.worthOfWhole(m)) == 0
+                    if n < m:
+                        return -1
+                    if n > m:
+                        return 1
+                    return 0
+                case Real(x):
+                    proof:
+                        assert compare(a, b, by) == order(real.worthOfWhole(n), real.worth(x))
+                    return compareWholeReal(n, x)
+                case _:
+                    proof:
+                        assert false
+                    return 0
+        case Real(x):
+            match b:
+                case Integer(m):
+                    proof:
+                        assert compare(a, b, by) == order(real.worth(x), real.worthOfWhole(m))
+                        assert order(real.worth(x), real.worthOfWhole(m))
+                            == -order(real.worthOfWhole(m), real.worth(x))
+                    return -compareWholeReal(m, x)
+                case Real(y):
+                    proof:
+                        assert compare(a, b, by) == order(real.worth(x), real.worth(y))
+                    return compareReals(x, y)
+                case _:
+                    proof:
+                        assert false
+                    return 0
+        case Text(s):
+            proof:
+                assert b is Text
+                assert compare(a, b, by) == orderOfBytes(folded(s, by), folded(bytesOf(b), by), 0)
+            return orderOfBytes(folded(s, by), folded(bytesOf(b), by), 0)
+        case Blob(s):
+            proof:
+                assert b is Blob
+                assert compare(a, b, by) == orderOfBytes(s, bytesOf(b), 0)
+            return orderOfBytes(s, bytesOf(b), 0)
+
+fn compareWholeReal(n: int, x: float) -> int:
+    ensure result == order(real.worthOfWhole(n), real.worth(x))
+    wordU: u64 = float.bits(x)
+    proof:
+        assert 0 <= wordU and wordU < 0x10000000000000000
+        assert wordU == float.bits(x)
+    sizeU: u64 = wordU % 0x8000000000000000
+    proof:
+        assert sizeU <= 0x7fffffffffffffff
+    size: int = sizeU
+    e = size // 0x10000000000000
+    m = size % 0x10000000000000
+    mut sizeBig = big.Int.of(0)
+    if e == 0:
+        sizeBig = big.Int.of(m)
+    else:
+        base = big.Int.of(m + 0x10000000000000)
+        proof:
+            assert 0 <= e - 1 and e - 1 < 0x1000000000
+        mut shifted = base.clone()
+        shifted.shiftLeft(e - 1)
+        sizeBig = shifted
+    mut worthX = sizeBig.clone()
+    if wordU >= 0x8000000000000000:
+        worthX.negate()
+    mut nBig = big.Int.of(n)
+    proof:
+        assert 0 <= 1074 and 1074 < 0x1000000000
+    nBig.shiftLeft(1074)
+    proof:
+        worthOfTrunc(x, float.bits(x), size, e, m)
+        assert sizeBig == (m if e == 0 else (m + 0x10000000000000) * bits.two(e - 1))
+        assert worthX == real.worth(x)
+        assert nBig == n * bits.two(1074)
+        assert real.worthOfWhole(n) == n * bits.two(1074)
+        assert nBig == real.worthOfWhole(n)
+        assert worthX.before(nBig) == (worthX < nBig)
+        assert nBig.before(worthX) == (nBig < worthX)
+    if nBig.before(worthX):
+        proof:
+            assert nBig < worthX
+            assert order(real.worthOfWhole(n), real.worth(x)) == -1
+        return -1
+    if worthX.before(nBig):
+        proof:
+            assert worthX < nBig
+            assert order(real.worthOfWhole(n), real.worth(x)) == 1
+        return 1
+    proof:
+        assert nBig == worthX
+        assert order(real.worthOfWhole(n), real.worth(x)) == 0
+    return 0
+
+fn compareReals(x: float, y: float) -> int:
+    ensure result == order(real.worth(x), real.worth(y))
+    wx: u64 = float.bits(x)
+    wy: u64 = float.bits(y)
+    proof:
+        assert 0 <= wx and wx < 0x10000000000000000
+        assert 0 <= wy and wy < 0x10000000000000000
+        assert wx == float.bits(x) and wy == float.bits(y)
+        worthFormula(x)
+        worthFormula(y)
+    sx = wx % 0x8000000000000000
+    sy = wy % 0x8000000000000000
+    if sx == 0 and sy == 0:
+        proof:
+            assert real.worth(x) == 0 and real.worth(y) == 0
+        return 0
+    if sx == 0:
+        proof:
+            assert real.worth(x) == 0
+            assert real.worth(y) < 0 or real.worth(y) > 0
+            if wy >= 0x8000000000000000:
+                assert real.worth(y) < 0
+                assert order(real.worth(x), real.worth(y)) == 1
+            else:
+                assert real.worth(y) > 0
+                assert order(real.worth(x), real.worth(y)) == -1
+        if wy >= 0x8000000000000000:
+            return 1
+        return -1
+    if sy == 0:
+        proof:
+            assert real.worth(y) == 0
+            if wx >= 0x8000000000000000:
+                assert real.worth(x) < 0
+                assert order(real.worth(x), real.worth(y)) == -1
+            else:
+                assert real.worth(x) > 0
+                assert order(real.worth(x), real.worth(y)) == 1
+        if wx >= 0x8000000000000000:
+            return -1
+        return 1
+    if wx < 0x8000000000000000 and wy >= 0x8000000000000000:
+        proof:
+            assert real.worth(x) > 0 and real.worth(y) < 0
+        return 1
+    if wx >= 0x8000000000000000 and wy < 0x8000000000000000:
+        proof:
+            assert real.worth(x) < 0 and real.worth(y) > 0
+        return -1
+    if wx < wy:
+        proof:
+            if wx < 0x8000000000000000:
+                worthPositiveGrows(x, y)
+                assert real.worth(x) < real.worth(y)
+                assert order(real.worth(x), real.worth(y)) == -1
+            else:
+                worthNegativeFalls(x, y)
+                assert real.worth(x) > real.worth(y)
+                assert order(real.worth(x), real.worth(y)) == 1
+        if wx < 0x8000000000000000:
+            return -1
+        return 1
+    if wx > wy:
+        proof:
+            if wx < 0x8000000000000000:
+                worthPositiveGrows(y, x)
+                assert real.worth(y) < real.worth(x)
+                assert order(real.worth(x), real.worth(y)) == 1
+            else:
+                worthNegativeFalls(y, x)
+                assert real.worth(y) > real.worth(x)
+                assert order(real.worth(x), real.worth(y)) == -1
+        if wx < 0x8000000000000000:
+            return 1
+        return -1
+    proof:
+        assert real.worth(x) == real.worth(y)
+        assert order(real.worth(x), real.worth(y)) == 0
+    return 0
+
+impl orderOfBytes(a: Bytes, b: Bytes, i: int) -> int:
+    mut at = i
+    while at < len(a) and at < len(b) and a[at] == b[at]:
+        invariant 0 <= i and i <= at and at <= len(a) and at <= len(b)
+        invariant orderOfBytes(a, b, i) == orderOfBytes(a, b, at)
+        decreases len(a) - at
+        proof:
+            assert orderOfBytes(a, b, at) == orderOfBytes(a, b, at + 1)
+        at += 1
+    proof:
+        if at >= len(a) or at >= len(b):
+            assert orderOfBytes(a, b, at) == order(len(a), len(b))
+            assert orderOfBytes(a, b, i) == order(len(a), len(b))
+        else:
+            assert a[at] != b[at]
+            assert orderOfBytes(a, b, at) == order(a[at], b[at])
+            assert orderOfBytes(a, b, i) == order(a[at], b[at])
+    if at >= len(a) or at >= len(b):
+        return order(len(a), len(b))
+    return order(a[at], b[at])
+
+impl folded(s: Bytes, by: Collation) -> Bytes:
+    match by:
+        case Binary:
+            return s.own()
+        case NoCase:
+            return strings.toLower(s)
+        case RightTrim:
+            return strings.trimRight(s, " ").own()
+
+impl bytesOf(v: record.Value) -> Bytes:
+    match v:
+        case Text(s):
+            return s.own()
+        case Blob(s):
+            return s.own()
+        case _:
+            return ""
+
+impl joined(a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    mut out = textOf(a)
+    out.append(textOf(b))
+    proof:
+        assert out == textOf(a) + textOf(b)
+    return record.Text(out)
+
+impl restEnd(s: Bytes, i: int) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and 0x80 <= s[at] and s[at] < 0xc0:
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant restEnd(s, i) == restEnd(s, at)
+        decreases len(s) - at
+        proof:
+            assert restEnd(s, at) == restEnd(s, at + 1)
+        at += 1
+    proof:
+        assert restEnd(s, at) == at
+        assert restEnd(s, i) == at
+    return at
+
+impl setEnd(pattern: Bytes, p: int) -> end: Option[int]:
+    if p < 0 or p >= len(pattern):
+        return None
+    mut at = p
+    while at < len(pattern) and pattern[at] != ']':
+        invariant p <= at and at <= len(pattern)
+        invariant setEnd(pattern, p) == setEnd(pattern, at)
+        decreases len(pattern) - at
+        proof:
+            assert setEnd(pattern, at) == setEnd(pattern, at + 1)
+        at += 1
+    proof:
+        if at < len(pattern):
+            assert pattern[at] == ']'
+            assert setEnd(pattern, at) == Some(at)
+        else:
+            assert setEnd(pattern, at) == None
+        assert setEnd(pattern, p) == setEnd(pattern, at)
+    if at < len(pattern):
+        return Some(at)
+    return None
+
+impl isAmong(set_: Bytes, p: int, char: Bytes) -> bool:
+    mut at = p
+    while at < len(set_):
+        invariant p <= at and at <= len(set_)
+        invariant isAmong(set_, p, char) == isAmong(set_, at, char)
+        decreases len(set_) - at
+        end = charEnd(set_, at)
+        if end + 1 < len(set_) and set_[end] == '-':
+            to = charEnd(set_, end + 1)
+            if orderOfBytes(set_[at:end], char, 0) <= 0
+                    and orderOfBytes(char, set_[end + 1:to], 0) <= 0:
+                proof:
+                    assert isAmong(set_, at, char)
+                    assert isAmong(set_, p, char)
+                return true
+            proof:
+                assert isAmong(set_, at, char) == isAmong(set_, to, char)
+            at = to
+        else:
+            if set_[at:end] == char:
+                proof:
+                    assert isAmong(set_, at, char)
+                    assert isAmong(set_, p, char)
+                return true
+            proof:
+                assert isAmong(set_, at, char) == isAmong(set_, end, char)
+            at = end
+    proof:
+        assert isAmong(set_, at, char) == false
+        assert isAmong(set_, p, char) == false
+    return false

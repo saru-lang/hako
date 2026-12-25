@@ -1,0 +1,334 @@
+use std.math.big
+use std.math.bits
+
+proof halvingsIsBits(n: int, width: int):
+    require n > 0 and width >= 0 and n < 1 << width and 1 << width <= 2 * n
+    ensure halvings(n) == width - 1
+    decreases width
+    assert bits.two(width) == (1 << width)
+    assert bits.two(0) == 1
+    assert width >= 1
+    bits.twoAdds(1, width - 1)
+    assert bits.two(1) == 2
+    if n == 1:
+        if width > 1:
+            bits.twoGrows(2, width)
+            assert bits.two(2) == 4
+            assert false
+    else:
+        if width == 1:
+            assert false
+        h = n // 2
+        bits.twoAdds(1, width - 2)
+        assert bits.two(width - 1) == 2 * bits.two(width - 2)
+        assert bits.two(width - 1) <= n
+        assert n == 2 * h + n % 2
+        assert bits.two(width - 2) <= h
+        assert bits.two(width - 1) == (1 << width - 1)
+        halvingsIsBits(h, width - 1)
+
+proof nearestBitsEndless(top: int, bottom: int, guess: int):
+    require top > 0 and bottom > 0 and guess > 1100
+    require guess == halvings(top) - halvings(bottom)
+    ensure nearestBits(top, bottom) == endless
+    leading = guess if isAtLeast(top, bottom, guess) else guess - 1
+    assert leading == guess or leading == guess - 1
+    assert leading >= guess - 1
+    power = leading if leading >= -1022 else -1022
+    assert power >= leading and power >= -1022
+    assert power >= 1100
+    shift = 52 - power
+    assert shift < 0
+    den = bottom * bits.two(-shift)
+    assert den > 0
+    n = halfToEven(top, den)
+    halfToEvenNonnegative(top, den)
+    assert n >= 0
+    found = (power + 1022) * 0x10000000000000 + n
+    assert (power + 1022) * 0x10000000000000 >= (1100 + 1022) * 0x10000000000000
+    assert (1100 + 1022) * 0x10000000000000 > 2047 * 0x10000000000000
+    assert 2047 * 0x10000000000000 == endless
+    assert found >= endless
+    assert nearestBits(top, bottom) == endless
+
+proof halfToEvenNonnegative(top: int, bottom: int):
+    require 0 <= top and 0 < bottom
+    ensure 0 <= halfToEven(top, bottom)
+    q = top // bottom
+    r = top % bottom
+    assert top == bottom * q + r
+    assert 0 <= r and r < bottom
+    assert 0 <= q
+    assert halfToEven(top, bottom) == q or halfToEven(top, bottom) == q + 1
+
+proof nearestBitsZero(top: int, bottom: int, guess: int):
+    require top > 0 and bottom > 0 and guess < -1100
+    require guess == halvings(top) - halvings(bottom)
+    ensure nearestBits(top, bottom) == 0
+    halvingsBound(top)
+    halvingsBound(bottom)
+    ht = halvings(top)
+    hb = halvings(bottom)
+    assert ht >= 0 and hb >= 0
+    assert ht == guess + hb
+    assert hb >= 1101
+    assert hb - 26 >= 0
+    assert top < 2 * bits.two(ht)
+    assert bits.two(1) == 2
+    bits.twoAdds(ht, 1)
+    assert 2 * bits.two(ht) == bits.two(ht + 1)
+    assert top * bits.two(1074) < bits.two(ht + 1) * bits.two(1074)
+    bits.twoAdds(ht + 1, 1074)
+    assert bits.two(ht + 1) * bits.two(1074) == bits.two(ht + 1075)
+    assert ht + 1075 <= hb - 26
+    bits.twoGrows(ht + 1075, hb - 26)
+    assert bits.two(ht + 1075) <= bits.two(hb - 26)
+    bits.twoAdds(hb - 26, 26)
+    assert bits.two(hb - 26) * bits.two(26) == bits.two(hb)
+    assert bits.two(hb) <= bottom
+    assert bits.two(26) == 0x4000000
+    assert bits.two(hb - 26) * bits.two(26) <= bottom
+    assert bits.two(hb - 26) * 2 < bits.two(hb - 26) * bits.two(26)
+    assert top * bits.two(1074) * 2 < bottom
+    leading = guess if isAtLeast(top, bottom, guess) else guess - 1
+    assert leading == guess or leading == guess - 1
+    assert leading <= guess
+    power = leading if leading >= -1022 else -1022
+    assert power == -1022
+    shift = 52 - power
+    assert shift == 1074
+    scaled = top * bits.two(shift)
+    assert scaled >= 0 and scaled < bottom
+    bits.divided(scaled, bottom, 0, scaled)
+    assert scaled // bottom == 0 and scaled % bottom == scaled
+    assert 2 * (scaled % bottom) < bottom
+    assert halfToEven(scaled, bottom) == 0
+    n = halfToEven(scaled, bottom)
+    assert n == 0
+    found = (power + 1022) * 0x10000000000000 + n
+    assert found == 0
+    assert nearestBits(top, bottom) == 0
+
+proof halvingsBound(n: int):
+    require n > 0
+    ensure halvings(n) >= 0 and bits.two(halvings(n)) <= n < 2 * bits.two(halvings(n))
+    decreases n
+    if n <= 1:
+        assert bits.two(0) == 1
+    else:
+        halvingsBound(n // 2)
+        bits.twoAdds(1, halvings(n // 2))
+        assert bits.two(1) == 2
+        assert n == 2 * (n // 2) + n % 2
+        assert n >= 2 * (n // 2)
+        assert n < 2 * (2 * bits.two(halvings(n // 2)))
+
+proof halfUpNonnegative(top: int, bottom: int):
+    require 0 <= top and 0 < bottom
+    ensure 0 <= halfUp(top, bottom)
+    q = (2 * top + bottom) // (2 * bottom)
+    r = (2 * top + bottom) % (2 * bottom)
+    assert 0 < 2 * bottom
+    bits.divided(2 * top + bottom, 2 * bottom, q, r)
+    assert 0 <= q
+
+proof digitsHalfUpAtMost(top: int, bottom: int, power: int, count: int):
+    require top > 0 and bottom > 0 and 1 <= count <= 17
+    require power == places(top) - places(bottom) and reaches(top, bottom, power)
+        or power == places(top) - places(bottom) - 1 and not reaches(top, bottom, power + 1)
+    ensure halfUp(top * ten(count - 1 - power), bottom) <= ten(count) or count - 1 - power < 0
+    ensure halfUp(top, bottom * ten(-(count - 1 - power))) <= ten(count) or count - 1 - power >= 0
+    shift = count - 1 - power
+    e = power + 1
+    A = 0 if e >= 0 else -e
+    B = 0 if e <= 0 else e
+    ratioUpper(top, bottom, power)
+    assert top * ten(A) < bottom * ten(B)
+    if shift >= 0:
+        assert shift >= A:
+            if e >= 0:
+                assert A == 0
+            else:
+                assert shift == count + A
+        tenAdds(A, shift - A)
+        assert ten(A) * ten(shift - A) == ten(shift)
+        assert ten(shift - A) >= 1
+        assert 0 < ten(shift - A)
+        assert top * ten(A) < bottom * ten(B)
+        positiveMul(top * ten(A), bottom * ten(B), ten(shift - A))
+        assert top * ten(A) * ten(shift - A) < bottom * ten(B) * ten(shift - A)
+        assert top * ten(A) * ten(shift - A) == top * ten(shift)
+        assert top * ten(shift) < bottom * ten(B) * ten(shift - A)
+        assert B == 0 or B == e
+        assert B + shift - A == count:
+            if e >= 0:
+                assert A == 0 and B == e and shift == count - e
+            else:
+                assert B == 0 and A == -e and shift == count - e
+        assert ten(B) * ten(shift - A) == ten(count):
+            assert 0 <= B and 0 <= shift - A
+            tenAdds(B, shift - A)
+        assert top * ten(shift) < bottom * ten(count)
+        halfUpAtMost(top * ten(shift), bottom, ten(count))
+    else:
+        assert e >= 1
+        assert A == 0 and B == e
+        assert top < bottom * ten(e)
+        assert 0 <= -shift and 0 <= count
+        tenAdds(-shift, count)
+        assert -shift + count == e
+        assert bottom * ten(e) == bottom * ten(-shift) * ten(count)
+        halfUpAtMost(top, bottom * ten(-shift), ten(count))
+
+proof ratioUpper(top: int, bottom: int, power: int):
+    require top > 0 and bottom > 0
+    require power == places(top) - places(bottom) and reaches(top, bottom, power)
+        or power == places(top) - places(bottom) - 1 and not reaches(top, bottom, power + 1)
+    ensure top * ten(0 if power + 1 >= 0 else -(power + 1))
+        < bottom * ten(0 if power + 1 <= 0 else power + 1)
+    e = power + 1
+    ptop = places(top)
+    pbottom = places(bottom)
+    placesBound(top)
+    placesBound(bottom)
+    if power == ptop - pbottom and reaches(top, bottom, power):
+        assert e == ptop - pbottom + 1
+        if e >= 0:
+            assert ptop >= 1 and pbottom >= 1
+            tenAdds(pbottom - 1, e)
+            assert pbottom - 1 + e == ptop
+            assert top < ten(ptop)
+            assert ten(pbottom - 1) <= bottom
+            assert ten(ptop) == ten(pbottom - 1) * ten(e)
+            assert ten(ptop) <= bottom * ten(e)
+        else:
+            assert ptop < pbottom - 1
+            assert -(e) == pbottom - 1 - ptop
+            assert 0 <= ptop and 0 <= -(e)
+            tenAdds(ptop, -(e))
+            assert ptop + -(e) == pbottom - 1
+            assert top * ten(-(e)) < ten(ptop) * ten(-(e))
+            assert ten(ptop) * ten(-(e)) == ten(pbottom - 1)
+            assert ten(pbottom - 1) <= bottom
+    else:
+        assert power == ptop - pbottom - 1
+        assert not reaches(top, bottom, power + 1)
+        assert e == ptop - pbottom
+        if e >= 0:
+            assert not (top >= bottom * ten(e))
+            assert top < bottom * ten(e)
+        else:
+            assert not (top * ten(-e) >= bottom)
+            assert top * ten(-e) < bottom
+            assert ten(0) == 1
+            assert top * ten(-e) < bottom * ten(0)
+
+proof placesBound(n: int):
+    require n >= 1
+    ensure ten(places(n) - 1) <= n and n < ten(places(n))
+    decreases n
+    if n < 10:
+        assert places(n) == 1
+        assert ten(0) == 1
+        assert ten(1) == 10
+    else:
+        q = n // 10
+        r = n % 10
+        assert n == 10 * q + r
+        assert 0 <= r and r < 10
+        assert q >= 1
+        placesBound(q)
+        assert places(n) == 1 + places(q)
+        assert ten(places(n) - 1) == ten(places(q))
+        tenNext(places(q) - 1)
+        assert ten(places(q)) == 10 * ten(places(q) - 1)
+        assert 10 * q <= n
+        assert n < 10 * q + 10
+        assert q + 1 <= ten(places(q))
+        assert 10 * (q + 1) <= 10 * ten(places(q))
+        assert ten(places(n)) == 10 * ten(places(q))
+
+proof tenNext(i: int):
+    require 0 <= i
+    ensure ten(i + 1) == 10 * ten(i)
+    assert i + 1 > 0
+
+proof tenAdds(m: int, n: int):
+    require 0 <= m and 0 <= n
+    ensure ten(m + n) == ten(m) * ten(n)
+    decreases n
+    if n == 0:
+        assert ten(0) == 1
+    else:
+        tenAdds(m, n - 1)
+        tenNext(m + n - 1)
+        assert ten(m + n) == 10 * ten(m + n - 1)
+        assert ten(m + n - 1) == ten(m) * ten(n - 1)
+        tenNext(n - 1)
+        assert ten(n) == 10 * ten(n - 1)
+
+proof positiveMul(a: int, b: int, c: int):
+    require a < b and 0 < c
+    ensure a * c < b * c
+    assert 0 < b - a
+    assert 0 < (b - a) * c
+    assert b * c - a * c == (b - a) * c
+
+proof halfUpAtMost(top: int, bottom: int, bound: int):
+    require 0 <= top and 0 < bottom and top < bottom * bound
+    ensure halfUp(top, bottom) <= bound
+    num = 2 * top + bottom
+    den = 2 * bottom
+    q = num // den
+    r = num % den
+    assert 0 < den
+    bits.divided(num, den, q, r)
+    assert 0 <= r and r < den
+    assert num == den * q + r
+    if q > bound:
+        assert q >= bound + 1
+        assert den * q >= den * (bound + 1)
+        assert den * (bound + 1) == 2 * bottom * bound + 2 * bottom
+        assert num < 2 * bottom * bound + bottom
+        assert false
+
+proof worthMagnitudeFits(x: float):
+    ensure magnitude(worth(x)) < bits.two(3000)
+    word = float.bits(x)
+    size = word % 0x8000000000000000
+    assert 0 <= word and word < 0x10000000000000000
+    assert 0 <= size and size < 0x8000000000000000
+    power = size // 0x10000000000000
+    assert 0 <= power and power <= 2047
+    if power == 0:
+        assert sizeOf(size) == size
+        bits.twoGrows(63, 3000)
+        assert bits.two(63) == 0x8000000000000000
+        assert size < bits.two(63)
+        assert size < bits.two(3000)
+    else:
+        assert sizeOf(size) == (size % 0x10000000000000 + 0x10000000000000) * bits.two(power - 1)
+        assert size % 0x10000000000000 + 0x10000000000000 < 0x20000000000000
+        assert power - 1 <= 2046
+        bits.twoGrows(power - 1, 2046)
+        assert bits.two(power - 1) <= bits.two(2046)
+        bits.twoAdds(53, 2046)
+        assert bits.two(2046) * bits.two(53) == bits.two(2099)
+        assert 0x20000000000000 == bits.two(53)
+        assert sizeOf(size) < bits.two(2099)
+        twoStrict(2099, 3000)
+        assert bits.two(2099) < bits.two(3000)
+    assert worth(x) == (sizeOf(size) if word < 0x8000000000000000 else -sizeOf(size))
+    assert magnitude(worth(x)) == sizeOf(size)
+
+proof twoStrict(m: int, n: int):
+    require 0 <= m and m < n
+    ensure bits.two(m) < bits.two(n)
+    bits.twoAdds(m, n - m)
+    assert n - m >= 1
+    bits.twoGrows(1, n - m)
+    assert bits.two(1) == 2
+    assert bits.two(m) >= 1
+    assert bits.two(m) * 2 <= bits.two(m) * bits.two(n - m)
+    assert bits.two(m) < bits.two(m) * 2
+    assert bits.two(n) == bits.two(m) * bits.two(n - m)
