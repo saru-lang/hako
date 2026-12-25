@@ -1,0 +1,837 @@
+impl isBytes(s: Bytes) -> bool:
+    ensure result == all(0 <= b < 256 for b in s)
+    mut ok = true
+    for i in range(len(s)):
+        invariant ok == all(0 <= b < 256 for b in s[:i])
+        if s[i] < 0 or s[i] >= 256:
+            ok = false
+    return ok
+
+impl open(data: Bytes) -> Result[File, Problem]:
+    if len(data) == 0:
+        return Ok(File("", 4096, 4096))
+    if len(data) < 100 or data[:16] != magic:
+        return Err(NotDatabase)
+    said = binary.big16(data, 16)
+    size_ = 65536 if said == 1 else said
+    if not isSize(size_)
+            or size_ - data[20] < 480
+            or data[21] != 64
+            or data[22] != 32
+            or data[23] != 32:
+        return Err(NotDatabase)
+    if data[19] > 2 or binary.big32(data, 56) > 1:
+        return Err(Unsupported)
+    if len(data) % size_ != 0:
+        return Err(Damaged(0))
+    return Ok(File(data.own(), size_, size_ - data[20]))
+
+impl kind(f: File, n: int) -> int:
+    h = pageHead(f, n)
+    assert 0 <= h and h + 12 <= len(f.data)
+    return f.data[h]
+
+fn pageHead(f: File, n: int) -> int:
+    require isSound(f) and isPage(f, n)
+    ensure result == head(f, n)
+    ensure 0 <= result and result + 12 <= len(f.data)
+    proof:
+        assert 1 <= n and n <= pages(f)
+        assert 1 <= f.size and f.size <= 65536
+        assert 0 <= (n - 1) * f.size and (n - 1) * f.size <= len(f.data)
+        assert n * f.size <= len(f.data)
+        if n == 1:
+            assert (n - 1) * f.size == 0
+            assert 512 <= f.size and f.size <= len(f.data)
+            assert 100 + 12 <= len(f.data)
+        else:
+            assert 2 <= n
+            assert (n - 1) * f.size + f.size <= len(f.data)
+            assert (n - 1) * f.size + 12 <= len(f.data)
+    if n == 1:
+        return (n - 1) * f.size + 100
+    return (n - 1) * f.size
+
+impl count(f: File, n: int) -> int:
+    h = pageHead(f, n)
+    proof:
+        assert all(0 <= b < 256 for b in f.data)
+        assert 0 <= h and h + 12 <= len(f.data)
+        binary.fits(f.data, h + 3, 2)
+    return binary.big16(f.data, h + 3)
+
+impl cellsAt(f: File, n: int) -> int:
+    h = pageHead(f, n)
+    assert 0 <= h and h + 12 <= len(f.data)
+    if isInner(kind(f, n)):
+        return h + 12
+    return h + 8
+
+impl hasCells(f: File, n: int) -> bool:
+    h = pageHead(f, n)
+    s = pageStart(f, n)
+    proof:
+        assert all(0 <= b < 256 for b in f.data)
+        assert 0 <= h and h + 12 <= len(f.data)
+        assert s == start(f, n) and h == head(f, n)
+        assert 1 <= n and n <= pages(f)
+        assert 1 <= f.size and f.size <= 65536
+        assert 0 <= len(f.data) and len(f.data) <= 0x100000000000000
+        assert n * f.size <= len(f.data)
+        binary.fits(f.data, h + 3, 2)
+        assert count(f, n) == binary.big16(f.data, h + 3)
+        assert binary.big16(f.data, h + 3) == binary.big(f.data, h + 3, 2)
+        assert 0 <= count(f, n) and count(f, n) <= 0xffff
+        assert 0 <= cellsAt(f, n) and cellsAt(f, n) <= len(f.data)
+        assert 0 <= 2 * count(f, n) and 2 * count(f, n) <= 0x1fffe
+        assert cellsAt(f, n) + 2 * count(f, n) <= len(f.data) + 0x1fffe
+        assert 0 <= s and s <= len(f.data)
+        assert f.usable <= f.size and f.size <= 65536
+        assert n * f.size <= len(f.data)
+        assert s + f.size <= len(f.data)
+        assert s + f.usable <= len(f.data)
+        assert len(f.data) <= 0x100000000000000
+    return cellsAt(f, n) + 2 * count(f, n) <= s + f.usable
+
+fn pageStart(f: File, n: int) -> int:
+    require isSound(f) and isPage(f, n)
+    ensure result == start(f, n)
+    proof:
+        assert 1 <= n and n <= pages(f)
+        assert 1 <= f.size and f.size <= 65536
+        assert 0 <= len(f.data) and len(f.data) <= 0x100000000000000
+        assert n * f.size <= len(f.data)
+        assert 0 <= (n - 1) * f.size and (n - 1) * f.size <= len(f.data)
+    return (n - 1) * f.size
+
+impl cell(f: File, n: int, i: int) -> Option[int]:
+    h = pageHead(f, n)
+    s = pageStart(f, n)
+    proof:
+        assert all(0 <= b < 256 for b in f.data)
+        assert 0 <= h and h + 12 <= len(f.data)
+        assert s == start(f, n) and h == head(f, n)
+        assert 1 <= n and n <= pages(f)
+        assert 1 <= f.size and f.size <= 65536
+        assert 0 <= len(f.data) and len(f.data) <= 0x100000000000000
+        assert n * f.size <= len(f.data)
+        assert 0 <= i and i < count(f, n)
+        binary.fits(f.data, h + 3, 2)
+        assert count(f, n) == binary.big16(f.data, h + 3)
+        assert binary.big16(f.data, h + 3) == binary.big(f.data, h + 3, 2)
+        assert 0 <= count(f, n) and count(f, n) <= 0xffff
+        assert 0 <= cellsAt(f, n) and cellsAt(f, n) <= len(f.data)
+        assert 0 <= 2 * i and 2 * i < 2 * count(f, n) and 2 * count(f, n) <= 0x1fffe
+        assert 0 <= cellsAt(f, n) + 2 * i
+        assert f.usable <= f.size and f.size <= 65536
+        assert n * f.size <= len(f.data)
+        assert s + f.size <= len(f.data)
+        assert s + f.usable <= len(f.data)
+        assert cellsAt(f, n) + 2 * count(f, n) <= s + f.usable
+        assert cellsAt(f, n) + 2 * i + 2 <= cellsAt(f, n) + 2 * count(f, n)
+        assert cellsAt(f, n) + 2 * i + 2 <= len(f.data)
+        binary.fits(f.data, cellsAt(f, n) + 2 * i, 2)
+        assert binary.big16(f.data, cellsAt(f, n) + 2 * i)
+            == binary.big(f.data, cellsAt(f, n) + 2 * i, 2)
+        assert 0 <= binary.big(f.data, cellsAt(f, n) + 2 * i, 2)
+        assert binary.big(f.data, cellsAt(f, n) + 2 * i, 2) <= 0xffff
+        assert 0 <= s and s <= len(f.data)
+        assert s + binary.big16(f.data, cellsAt(f, n) + 2 * i) <= len(f.data) + 0xffff
+        assert 0 <= cellsAt(f, n) + 2 * count(f, n)
+        assert cellsAt(f, n) + 2 * count(f, n) <= len(f.data) + 0x1fffe
+        assert 0 <= s + f.usable
+        assert s + f.usable <= len(f.data)
+        assert len(f.data) <= 0x100000000000000
+    at = s + binary.big16(f.data, cellsAt(f, n) + 2 * i)
+    if cellsAt(f, n) + 2 * count(f, n) <= at and at + 4 <= s + f.usable:
+        return Some(at)
+    return None
+
+impl inCell(f: File, isRow: bool, length: int) -> int:
+    most = f.usable - 35 if isRow else (f.usable - 12) * 64 // 255 - 23
+    least = (f.usable - 12) * 32 // 255 - 23
+    if length <= most:
+        return length
+    assert least <= most
+    assert least <= length
+    fits = least + (length - least) % (f.usable - 4)
+    if fits <= most:
+        return fits
+    return least
+
+impl overflow(f: File, n: int, need: int, left: int) -> Result[Rest, Problem]:
+    mut page = n
+    mut remNeed = need
+    mut remLeft = left
+    mut out: Bytes = []
+    while remNeed > 0:
+        invariant overflow(f, n, need, left) is Err
+                and overflow(f, page, remNeed, remLeft) is Err
+                and overflow(f, n, need, left).why == overflow(f, page, remNeed, remLeft).why
+            or overflow(f, n, need, left) is Ok
+                and overflow(f, page, remNeed, remLeft) is Ok
+                and overflow(f, n, need, left).value.data
+                    == out + overflow(f, page, remNeed, remLeft).value.data
+                and overflow(f, n, need, left).value.left
+                    == overflow(f, page, remNeed, remLeft).value.left
+        decreases remLeft
+        if remLeft <= 0 or not isPage(f, page):
+            assert overflow(f, page, remNeed, remLeft) == Err(Damaged(page))
+            return Err(Damaged(page))
+        assert 1 <= page and page <= pages(f)
+        base = pageStart(f, page)
+        assert base == start(f, page)
+        assert 0 <= start(f, page) and start(f, page) + f.size <= len(f.data)
+        assert f.usable <= f.size
+        at = base + 4
+        assert start(f, page) + f.usable <= len(f.data)
+        if remNeed <= f.usable - 4:
+            assert at + remNeed <= len(f.data)
+            out.append(f.data[at:at + remNeed])
+            assert overflow(f, page, remNeed, remLeft)
+                == Ok(Rest(f.data[at:at + remNeed], remLeft - 1))
+            return Ok(Rest(out, remLeft - 1))
+        assert at + f.usable - 4 <= len(f.data)
+        out.append(f.data[at:at + f.usable - 4])
+        next = binary.big32(f.data, base)
+        assert overflow(f, page, remNeed, remLeft) is Err
+                and overflow(f, next, remNeed - (f.usable - 4), remLeft - 1) is Err
+                and overflow(f, page, remNeed, remLeft).why
+                    == overflow(f, next, remNeed - (f.usable - 4), remLeft - 1).why
+            or overflow(f, page, remNeed, remLeft) is Ok
+                and overflow(f, next, remNeed - (f.usable - 4), remLeft - 1) is Ok
+                and overflow(f, page, remNeed, remLeft).value.data
+                    == f.data[at:at + f.usable - 4]
+                        + overflow(f, next, remNeed - (f.usable - 4), remLeft - 1).value.data
+                and overflow(f, page, remNeed, remLeft).value.left
+                    == overflow(f, next, remNeed - (f.usable - 4), remLeft - 1).value.left
+        remNeed -= f.usable - 4
+        page = next
+        remLeft -= 1
+    if remNeed == 0:
+        return Ok(Rest(out, remLeft))
+    return Err(Damaged(page))
+
+impl record(f: File, n: int, at: int, isRow: bool, length: int, left: int) -> Result[Rest, Problem]:
+    if length < 0:
+        return Err(Damaged(n))
+    assert 1 <= n and n <= pages(f)
+    base = pageStart(f, n)
+    assert base == start(f, n)
+    assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+    assert f.usable <= f.size
+    assert start(f, n) + f.usable <= len(f.data)
+    proof:
+        inCellBounds(f, isRow, length)
+    here = inCell(f, isRow, length)
+    if at > base + f.usable:
+        return Err(Damaged(n))
+    if here < length:
+        if here + 4 > base + f.usable - at:
+            return Err(Damaged(n))
+        assert at + here + 4 <= base + f.usable
+        assert at + here + 4 <= len(f.data)
+        assert at + here <= len(f.data)
+        next = binary.big32(f.data, at + here)
+        match take overflow(f, next, length - here, left):
+            case Err(why):
+                return Err(why)
+            case Ok(rest):
+                mut out = f.data[at:at + here].own()
+                match take rest:
+                    case Rest(data, restLeft):
+                        out.append(data)
+                        return Ok(Rest(out, restLeft))
+    if length > base + f.usable - at:
+        return Err(Damaged(n))
+    assert at + length <= base + f.usable
+    assert at + length <= len(f.data)
+    return Ok(Rest(f.data[at:at + length].own(), left))
+
+proof inCellBounds(f: File, isRow: bool, length: int):
+    require isSound(f) and 0 <= length
+    ensure 0 <= inCell(f, isRow, length) and inCell(f, isRow, length) <= length
+    ensure inCell(f, isRow, length) <= f.usable
+    if length <= (f.usable - 35 if isRow else (f.usable - 12) * 64 // 255 - 23):
+        return
+    least = (f.usable - 12) * 32 // 255 - 23
+    most = f.usable - 35 if isRow else (f.usable - 12) * 64 // 255 - 23
+    fits = least + (length - least) % (f.usable - 4)
+    if fits <= most:
+        assert 0 <= fits and fits <= most and most <= f.usable
+        assert fits <= length
+        return
+    assert 0 <= least and least <= most and most <= length and most <= f.usable
+    return
+
+impl after(f: File, todo: List[Step], ofRows: bool, left: int) -> Result[List[Row], Problem]:
+    mut work = todo.clone()
+    mut out: List[Row] = []
+    mut rem = left
+    while len(work) > 0:
+        invariant after(f, todo, ofRows, left) is Err
+                and after(f, work, ofRows, rem) is Err
+                and after(f, todo, ofRows, left).why == after(f, work, ofRows, rem).why
+            or after(f, todo, ofRows, left) is Ok
+                and after(f, work, ofRows, rem) is Ok
+                and after(f, todo, ofRows, left).value == out + after(f, work, ofRows, rem).value
+        decreases rem, len(work)
+        top = work.pop()
+        match take top:
+            case Give(row):
+                out.push(row)
+            case Visit(n):
+                if rem <= 0 or not isPage(f, n):
+                    assert after(f, work + [Visit(n)], ofRows, rem) == Err(Damaged(n))
+                    return Err(Damaged(n))
+                if not belongs(kind(f, n), ofRows) or not hasCells(f, n):
+                    assert after(f, work + [Visit(n)], ofRows, rem) == Err(Damaged(n))
+                    return Err(Damaged(n))
+                proof:
+                    assert all(0 <= b < 256 for b in f.data)
+                    assert 1 <= n and n <= pages(f)
+                    assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+                    assert f.usable <= f.size
+                    assert start(f, n) + f.usable <= len(f.data)
+                    assert cellsAt(f, n) + 2 * count(f, n) <= start(f, n) + f.usable
+                    assert cellsAt(f, n) >= head(f, n) + 8
+                    assert head(f, n) + 5 <= len(f.data)
+                    binary.fits(f.data, head(f, n) + 3, 2)
+                assert 0 <= count(f, n)
+                more = steps(f, n, 0, rem - 1)
+                match take more:
+                    case Err(why):
+                        assert after(f, work + [Visit(n)], ofRows, rem) == Err(why)
+                        return Err(why)
+                    case Ok(m):
+                        match take m:
+                            case Steps(moreTodo, moreLeft, room):
+                                if moreLeft >= rem:
+                                    assert after(f, work + [Visit(n)], ofRows, rem)
+                                        == Err(Damaged(n))
+                                    return Err(Damaged(n))
+                                work.append(moreTodo)
+                                rem = moreLeft
+    return Ok(out)
+
+impl steps(f: File, n: int, i: int, left: int) -> Result[Steps, Problem]:
+    mut j = count(f, n)
+    mut last: List[Step] = []
+    if isInner(kind(f, n)):
+        proof:
+            assert all(0 <= b < 256 for b in f.data)
+            assert 1 <= n and n <= pages(f)
+            assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+            assert f.usable <= f.size
+            assert start(f, n) + f.usable <= len(f.data)
+            assert cellsAt(f, n) == head(f, n) + 12
+            assert cellsAt(f, n) + 2 * count(f, n) <= start(f, n) + f.usable
+            assert head(f, n) + 12 <= len(f.data)
+        h = pageHead(f, n)
+        assert h == head(f, n)
+        assert 0 <= h and h + 12 <= len(f.data)
+        last.push(Visit(binary.big32(f.data, h + 8)))
+    mut more = Steps(last, left, f.usable)
+    assert steps(f, n, count(f, n), left) is Ok
+    assert more == steps(f, n, count(f, n), left).value
+    while j > i:
+        invariant 0 <= i and i <= j and j <= count(f, n)
+        invariant steps(f, n, j, left) is Ok and more == steps(f, n, j, left).value
+        decreases j - i
+        j -= 1
+        assert 0 <= j and j < count(f, n)
+        assert steps(f, n, j + 1, left) is Ok and more == steps(f, n, j + 1, left).value
+        at = cell(f, n, j)
+        if at is None:
+            assert steps(f, n, j, left) == Err(Damaged(n))
+            proof:
+                stepsErr(f, n, i, j, left)
+            return Err(Damaged(n))
+        proof:
+            assert all(0 <= b < 256 for b in f.data)
+            assert 1 <= n and n <= pages(f)
+            assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+            assert f.usable <= f.size
+            assert start(f, n) + f.usable <= len(f.data)
+            assert cellsAt(f, n) + 2 * count(f, n) <= start(f, n) + f.usable
+            assert cellsAt(f, n) + 2 * j + 2 <= len(f.data)
+            binary.fits(f.data, cellsAt(f, n) + 2 * j, 2)
+            assert binary.big(f.data, cellsAt(f, n) + 2 * j, 2) >= 0
+            assert binary.big16(f.data, cellsAt(f, n) + 2 * j)
+                == binary.big(f.data, cellsAt(f, n) + 2 * j, 2)
+            assert at.value == start(f, n) + binary.big16(f.data, cellsAt(f, n) + 2 * j)
+        assert start(f, n) <= at.value
+        assert steps(f, n, j, left) == withCell(f, n, at.value, steps(f, n, j + 1, left).value)
+        outcome = withCell(f, n, at.value, more)
+        match take outcome:
+            case Err(why):
+                assert steps(f, n, j, left) == Err(why)
+                proof:
+                    stepsErr(f, n, i, j, left)
+                return Err(why)
+            case Ok(next):
+                more = next
+    return Ok(more)
+
+proof stepsErr(f: File, n: int, i: int, j: int, left: int):
+    require isSound(f) and isPage(f, n) and hasCells(f, n)
+    require 0 <= i and i <= j and j <= count(f, n)
+    require steps(f, n, j, left) is Err
+    ensure steps(f, n, i, left) is Err and steps(f, n, i, left).why == steps(f, n, j, left).why
+    decreases j - i
+    if i < j:
+        stepsErr(f, n, i + 1, j, left)
+        assert steps(f, n, i, left) == Err(steps(f, n, i + 1, left).why)
+
+impl withCell(f: File, n: int, at: int, take more: Steps) -> Result[Steps, Problem]:
+    assert 1 <= n and n <= pages(f)
+    assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+    assert f.usable <= f.size
+    assert start(f, n) + f.usable <= len(f.data)
+    assert 0 <= at and at + 4 <= len(f.data)
+    match take more:
+        case Steps(todo, left, room):
+            mut list = todo
+            mut below: List[Step] = []
+            if isInner(kind(f, n)):
+                below.push(Visit(binary.big32(f.data, at)))
+            if kind(f, n) == innerRows:
+                list.append(below)
+                return Ok(Steps(list, left, room))
+            pos = at + (4 if isInner(kind(f, n)) else 0)
+            assert 0 <= pos and pos <= len(f.data)
+            length = varint.read(f.data, pos)
+            if length is None:
+                return Err(Damaged(n))
+            assert pos < length.value.end and length.value.end <= len(f.data)
+            isRow = kind(f, n) == leafRows
+            mut id: Option[varint.Found] = Some(varint.Found(0, length.value.end))
+            if isRow:
+                assert 0 <= length.value.end and length.value.end <= len(f.data)
+                id = varint.read(f.data, length.value.end)
+            if id is None or length.value.x < 0:
+                return Err(Damaged(n))
+            proof:
+                inCellBounds(f, isRow, length.value.x)
+            assert at <= pos and pos < length.value.end and length.value.end <= pos + 9
+            assert id.value.end <= length.value.end + 9
+            assert 0 <= id.value.end - at and id.value.end - at <= 18
+            assert 0 <= inCell(f, isRow, length.value.x)
+            assert inCell(f, isRow, length.value.x) <= f.usable
+            cost = (id.value.end - at) + inCell(f, isRow, length.value.x)
+            assert 0 <= cost and cost <= 18 + f.usable
+            if cost > room:
+                return Err(Damaged(n))
+            room2 = room - cost
+            assert room2 >= 0
+            assert room2 == room - (id.value.end - at) - inCell(f, isRow, length.value.x)
+            assert start(f, n) <= id.value.end
+            match take record(f, n, id.value.end, isRow, length.value.x, left):
+                case Err(why):
+                    return Err(why)
+                case Ok(rest):
+                    match take rest:
+                        case Rest(data, restLeft):
+                            list.push(Give(Row(id.value.x, data)))
+                            list.append(below)
+                            return Ok(Steps(list, restLeft, room2))
+
+proof noLonger(f: File, root: int, ofRows: bool):
+    assert rows(f, root, ofRows) == after(f, [Visit(root)], ofRows, pages(f))
+    assert 0 <= len(f.data)
+    assert 1 <= f.size and f.size <= 65536
+    assert 0 <= f.usable and f.usable <= f.size
+    assert pages(f) == len(f.data) // f.size
+    assert 0 <= pages(f)
+    assert len(f.data) % f.size == 0
+    assert pages(f) * f.size == len(f.data)
+    assert pages(f) * f.usable <= pages(f) * f.size
+    afterRows(f, [Visit(root)], ofRows, pages(f))
+    assert given([Visit(root)]) == 0
+    assert sum(len(r.record) for r in rows(f, root, ofRows).value)
+        <= given([Visit(root)]) + pages(f) * f.usable
+    assert sum(len(r.record) for r in rows(f, root, ofRows).value) <= len(f.data)
+
+proof afterRows(f: File, todo: List[Step], ofRows: bool, left: int):
+    require isSound(f) and isBytes(f.data) and 0 <= left
+    ensure after(f, todo, ofRows, left) is Err
+        or sum(len(r.record) for r in after(f, todo, ofRows, left).value)
+            <= given(todo) + left * f.usable
+    decreases left, len(todo)
+    assert 480 <= f.usable and f.usable <= f.size and f.size <= 65536
+    if len(todo) == 0:
+        assert after(f, todo, ofRows, left) == Ok([])
+        assert given(todo) == 0
+        assert 0 <= left * f.usable
+        return
+    rest = todo[:len(todo) - 1]
+    last = todo[len(todo) - 1]
+    assert todo == rest + [last]
+    match last:
+        case Give(row):
+            givenGive(rest, row)
+            afterRows(f, rest, ofRows, left)
+            match after(f, rest, ofRows, left):
+                case Err(why):
+                    assert after(f, todo, ofRows, left) == Err(why)
+                    return
+                case Ok(rows):
+                    assert after(f, todo, ofRows, left) == Ok([row] + rows)
+                    assert sum(len(r.record) for r in [row] + rows)
+                        == len(row.record) + sum(len(r.record) for r in rows)
+                    assert sum(len(r.record) for r in rows) <= given(rest) + left * f.usable
+                    assert given(todo) == given(rest) + len(row.record)
+                    assert sum(len(r.record) for r in [row] + rows) <= given(todo) + left * f.usable
+                    return
+        case Visit(n):
+            givenVisit(rest, n)
+            if left <= 0 or not isPage(f, n):
+                assert after(f, todo, ofRows, left) == Err(Damaged(n))
+                return
+            if not belongs(kind(f, n), ofRows) or not hasCells(f, n):
+                assert after(f, todo, ofRows, left) == Err(Damaged(n))
+                return
+            assert 1 <= n and n <= pages(f)
+            assert 1 <= f.size and f.size <= 65536
+            assert 0 <= len(f.data)
+            assert n * f.size <= len(f.data)
+            assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+            assert f.usable <= f.size
+            assert start(f, n) + f.usable <= len(f.data)
+            assert all(0 <= b < 256 for b in f.data)
+            assert cellsAt(f, n) + 2 * count(f, n) <= start(f, n) + f.usable
+            assert cellsAt(f, n) >= head(f, n) + 8
+            assert head(f, n) + 5 <= len(f.data)
+            binary.fits(f.data, head(f, n) + 3, 2)
+            assert count(f, n) == binary.big16(f.data, head(f, n) + 3)
+            assert binary.big16(f.data, head(f, n) + 3) == binary.big(f.data, head(f, n) + 3, 2)
+            assert 0 <= count(f, n)
+            stepsBytes(f, n, 0, left - 1)
+            match steps(f, n, 0, left - 1):
+                case Err(why):
+                    assert after(f, todo, ofRows, left) == Err(why)
+                    return
+                case Ok(more):
+                    if more.left >= left:
+                        assert after(f, todo, ofRows, left) == Err(Damaged(n))
+                        return
+                    assert more.left < left
+                    assert 0 <= more.left and more.left <= left - 1
+                    assert 0 <= more.room and more.room <= f.usable
+                    assert given(more.todo)
+                        <= (f.usable - more.room) + ((left - 1) - more.left) * (f.usable - 4)
+                    givenAdd(rest, more.todo)
+                    assert given(rest + more.todo) == given(rest) + given(more.todo)
+                    afterRows(f, rest + more.todo, ofRows, more.left)
+                    match after(f, rest + more.todo, ofRows, more.left):
+                        case Err(why):
+                            assert after(f, todo, ofRows, left) == Err(why)
+                            return
+                        case Ok(rows):
+                            assert after(f, todo, ofRows, left) == Ok(rows)
+                            assert sum(len(r.record) for r in rows)
+                                <= given(rest + more.todo) + more.left * f.usable
+                            assert given(todo) == given(rest)
+                            assert f.usable - more.room <= f.usable
+                            assert ((left - 1) - more.left) * (f.usable - 4)
+                                <= ((left - 1) - more.left) * f.usable
+                            assert given(more.todo)
+                                <= f.usable + ((left - 1) - more.left) * f.usable
+                            assert given(rest + more.todo) + more.left * f.usable
+                                <= given(rest) + left * f.usable
+                            assert sum(len(r.record) for r in rows) <= given(todo) + left * f.usable
+                            return
+
+proof givenGive(todo: List[Step], row: Row):
+    ensure given(todo + [Give(row)]) == given(todo) + len(row.record)
+    assert (todo + [Give(row)])[:len(todo + [Give(row)]) - 1] == todo
+    assert (todo + [Give(row)])[len(todo + [Give(row)]) - 1] == Give(row)
+
+proof givenVisit(todo: List[Step], page: int):
+    ensure given(todo + [Visit(page)]) == given(todo)
+    assert (todo + [Visit(page)])[:len(todo + [Visit(page)]) - 1] == todo
+    assert (todo + [Visit(page)])[len(todo + [Visit(page)]) - 1] == Visit(page)
+
+proof stepsBytes(f: File, n: int, i: int, left: int):
+    require isSound(f) and isPage(f, n) and hasCells(f, n) and isBytes(f.data)
+    require 0 <= i and i <= count(f, n) and 0 <= left
+    ensure steps(f, n, i, left) is Err
+        or 0 <= steps(f, n, i, left).value.left
+            and steps(f, n, i, left).value.left <= left
+            and 0 <= steps(f, n, i, left).value.room
+            and steps(f, n, i, left).value.room <= f.usable
+            and given(steps(f, n, i, left).value.todo)
+                <= (f.usable - steps(f, n, i, left).value.room)
+                    + (left - steps(f, n, i, left).value.left) * (f.usable - 4)
+    decreases count(f, n) - i
+    assert 480 <= f.usable and f.usable <= f.size and f.size <= 65536
+    assert 476 <= f.usable - 4
+    if i >= count(f, n):
+        assert steps(f, n, i, left)
+            == Ok(
+                Steps(
+                    [Visit(binary.big32(f.data, head(f, n) + 8))] if isInner(kind(f, n)) else [],
+                    left,
+                    f.usable
+                )
+            )
+        assert given([Visit(binary.big32(f.data, head(f, n) + 8))] if isInner(kind(f, n)) else [])
+            == 0
+        return
+    assert i < count(f, n)
+    stepsBytes(f, n, i + 1, left)
+    match steps(f, n, i + 1, left):
+        case Err(why):
+            assert steps(f, n, i, left) == Err(why)
+            return
+        case Ok(more):
+            assert 0 <= more.left and more.left <= left
+            assert 0 <= more.room and more.room <= f.usable
+            assert given(more.todo) <= (f.usable - more.room) + (left - more.left) * (f.usable - 4)
+            at = cell(f, n, i)
+            if at is None:
+                assert steps(f, n, i, left) == Err(Damaged(n))
+                return
+            assert 1 <= n and n <= pages(f)
+            assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+            assert start(f, n) + f.usable <= len(f.data)
+            assert all(0 <= b < 256 for b in f.data)
+            assert 0 <= i and i < count(f, n)
+            assert cellsAt(f, n) + 2 * count(f, n) <= start(f, n) + f.usable
+            assert cellsAt(f, n) + 2 * i + 2 <= len(f.data)
+            binary.fits(f.data, cellsAt(f, n) + 2 * i, 2)
+            assert 0 <= binary.big(f.data, cellsAt(f, n) + 2 * i, 2)
+            assert binary.big16(f.data, cellsAt(f, n) + 2 * i)
+                == binary.big(f.data, cellsAt(f, n) + 2 * i, 2)
+            assert at.value == start(f, n) + binary.big16(f.data, cellsAt(f, n) + 2 * i)
+            assert start(f, n) <= at.value
+            assert at.value + 4 <= start(f, n) + f.usable
+            withCellBytes(f, n, at.value, more)
+            match withCell(f, n, at.value, more):
+                case Err(why):
+                    assert steps(f, n, i, left) == Err(why)
+                    return
+                case Ok(next):
+                    assert steps(f, n, i, left) == Ok(next)
+                    assert 0 <= next.left and next.left <= more.left
+                    assert 0 <= next.room and next.room <= more.room
+                    assert given(next.todo)
+                        <= given(more.todo)
+                            + (more.room - next.room)
+                            + (more.left - next.left) * (f.usable - 4)
+                    assert given(next.todo)
+                        <= (f.usable - next.room) + (left - next.left) * (f.usable - 4)
+                    return
+
+proof withCellBytes(f: File, n: int, at: int, more: Steps):
+    require isSound(f) and isPage(f, n)
+    require start(f, n) <= at and at + 4 <= start(f, n) + f.usable
+    require 0 <= more.left and 0 <= more.room and more.room <= f.usable
+    ensure withCell(f, n, at, more) is Err
+        or withCell(f, n, at, more).value.left <= more.left
+            and 0 <= withCell(f, n, at, more).value.left
+            and 0 <= withCell(f, n, at, more).value.room
+            and withCell(f, n, at, more).value.room <= more.room
+            and given(withCell(f, n, at, more).value.todo)
+                <= given(more.todo)
+                    + (more.room - withCell(f, n, at, more).value.room)
+                    + (more.left - withCell(f, n, at, more).value.left) * (f.usable - 4)
+    assert 480 <= f.usable and f.usable <= f.size and f.size <= 65536
+    assert 476 <= f.usable - 4
+    assert 1 <= n and n <= pages(f)
+    assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+    assert start(f, n) + f.usable <= len(f.data)
+    assert 0 <= at and at + 4 <= len(f.data)
+    givenNonneg(more.todo)
+    below = [Visit(binary.big32(f.data, at))] if isInner(kind(f, n)) else []
+    assert given(below) == 0
+    if kind(f, n) == innerRows:
+        assert withCell(f, n, at, more) == Ok(Steps(more.todo + below, more.left, more.room))
+        assert given(more.todo + below) == given(more.todo)
+        return
+    pos = at + (4 if isInner(kind(f, n)) else 0)
+    length = varint.read(f.data, pos)
+    if length is None:
+        assert withCell(f, n, at, more) is Err
+        return
+    assert pos < length.value.end and length.value.end <= len(f.data)
+    isRow = kind(f, n) == leafRows
+    id = varint.read(f.data, length.value.end) if isRow else Some(varint.Found(0, length.value.end))
+    if id is None or length.value.x < 0:
+        assert withCell(f, n, at, more) is Err
+        return
+    assert 0 <= length.value.x
+    assert 0 <= id.value.end - at
+    inCellBounds(f, isRow, length.value.x)
+    assert 0 <= inCell(f, isRow, length.value.x)
+    assert inCell(f, isRow, length.value.x) <= f.usable
+    room = more.room - (id.value.end - at) - inCell(f, isRow, length.value.x)
+    if room < 0:
+        assert withCell(f, n, at, more) is Err
+        return
+    assert 0 <= room
+    assert room == more.room - (id.value.end - at) - inCell(f, isRow, length.value.x)
+    assert start(f, n) <= id.value.end
+    assert 0 <= more.left
+    recordBytes(f, n, id.value.end, isRow, length.value.x, more.left)
+    match record(f, n, id.value.end, isRow, length.value.x, more.left):
+        case Err(why):
+            assert withCell(f, n, at, more) == Err(why)
+            return
+        case Ok(rest):
+            assert withCell(f, n, at, more)
+                == Ok(
+                    Steps(more.todo + [Give(Row(id.value.x, rest.data))] + below, rest.left, room)
+                )
+            assert len(rest.data) == length.value.x
+            assert 0 <= rest.left and rest.left <= more.left
+            assert length.value.x
+                <= inCell(f, isRow, length.value.x) + (more.left - rest.left) * (f.usable - 4)
+            row = Row(id.value.x, rest.data)
+            givenAdd(more.todo, [Give(row)])
+            givenGive([], row)
+            givenAdd(more.todo + [Give(row)], below)
+            assert given([Give(row)]) == len(row.record)
+            assert given(more.todo + [Give(row)]) == given(more.todo) + len(row.record)
+            assert given(more.todo + [Give(row)] + below) == given(more.todo) + len(row.record)
+            assert len(row.record) == length.value.x
+            assert given(more.todo + [Give(Row(id.value.x, rest.data))] + below)
+                == given(more.todo) + length.value.x
+            assert inCell(f, isRow, length.value.x) <= more.room - room
+            assert length.value.x <= (more.room - room) + (more.left - rest.left) * (f.usable - 4)
+            return
+
+proof givenNonneg(todo: List[Step]):
+    ensure 0 <= given(todo)
+    decreases len(todo)
+    if len(todo) == 0:
+        return
+    rest = todo[:len(todo) - 1]
+    givenNonneg(rest)
+    match todo[len(todo) - 1]:
+        case Visit(page):
+            return
+        case Give(row):
+            assert 0 <= len(row.record)
+            return
+
+proof recordBytes(f: File, n: int, at: int, isRow: bool, length: int, left: int):
+    require isSound(f) and isPage(f, n) and start(f, n) <= at
+    require 0 <= length and 0 <= left
+    ensure record(f, n, at, isRow, length, left) is Err
+        or len(record(f, n, at, isRow, length, left).value.data) == length
+            and 0 <= record(f, n, at, isRow, length, left).value.left
+            and record(f, n, at, isRow, length, left).value.left <= left
+            and length
+                <= inCell(f, isRow, length)
+                    + (left - record(f, n, at, isRow, length, left).value.left) * (f.usable - 4)
+    assert 1 <= n and n <= pages(f)
+    assert 1 <= f.size and f.size <= 65536
+    assert 0 <= len(f.data)
+    assert n * f.size <= len(f.data)
+    assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+    assert f.usable <= f.size
+    assert start(f, n) + f.usable <= len(f.data)
+    inCellBounds(f, isRow, length)
+    here = inCell(f, isRow, length)
+    assert 0 <= here and here <= length and here <= f.usable
+    if here == length:
+        if at + length > start(f, n) + f.usable:
+            assert record(f, n, at, isRow, length, left) is Err
+            return
+        assert at + length <= start(f, n) + f.usable
+        assert at + length <= len(f.data)
+        assert record(f, n, at, isRow, length, left) == Ok(Rest(f.data[at:at + length], left))
+        return
+    assert here < length
+    if at + here + 4 > start(f, n) + f.usable:
+        assert record(f, n, at, isRow, length, left) is Err
+        return
+    assert at + here + 4 <= start(f, n) + f.usable
+    assert at + here + 4 <= len(f.data)
+    assert 0 <= length - here
+    next = binary.big32(f.data, at + here)
+    overflowBytes(f, next, length - here, left)
+    match overflow(f, next, length - here, left):
+        case Err(why):
+            assert record(f, n, at, isRow, length, left) == Err(why)
+            return
+        case Ok(rest):
+            assert record(f, n, at, isRow, length, left)
+                == Ok(Rest(f.data[at:at + here] + rest.data, rest.left))
+            assert len(rest.data) == length - here
+            assert 0 <= rest.left and rest.left <= left
+            assert length - here <= (left - rest.left) * (f.usable - 4)
+            assert length == here + (length - here)
+            assert length <= inCell(f, isRow, length) + (left - rest.left) * (f.usable - 4)
+            return
+
+proof overflowBytes(f: File, n: int, need: int, left: int):
+    require isSound(f) and 0 <= need and 0 <= left
+    ensure overflow(f, n, need, left) is Err
+        or len(overflow(f, n, need, left).value.data) == need
+            and 0 <= overflow(f, n, need, left).value.left
+            and overflow(f, n, need, left).value.left <= left
+            and need <= (left - overflow(f, n, need, left).value.left) * (f.usable - 4)
+    decreases left
+    assert 480 <= f.usable and f.usable <= f.size and f.size <= 65536
+    assert 476 <= f.usable - 4
+    if need <= 0:
+        assert need == 0
+        return
+    if left <= 0 or not isPage(f, n):
+        assert overflow(f, n, need, left) is Err
+        return
+    assert 1 <= n and n <= pages(f)
+    assert 0 <= start(f, n) and start(f, n) + f.size <= len(f.data)
+    assert f.usable <= f.size
+    assert start(f, n) + f.usable <= len(f.data)
+    assert start(f, n) + 4 <= len(f.data)
+    if need <= f.usable - 4:
+        assert overflow(f, n, need, left)
+            == Ok(Rest(f.data[start(f, n) + 4:start(f, n) + 4 + need], left - 1))
+        return
+    assert 1 <= left
+    next = binary.big32(f.data, start(f, n))
+    overflowBytes(f, next, need - (f.usable - 4), left - 1)
+    match overflow(f, next, need - (f.usable - 4), left - 1):
+        case Err(why):
+            assert overflow(f, n, need, left) == Err(why)
+            return
+        case Ok(rest):
+            assert overflow(f, n, need, left)
+                == Ok(Rest(f.data[start(f, n) + 4:start(f, n) + f.usable] + rest.data, rest.left))
+            assert len(rest.data) == need - (f.usable - 4)
+            assert 0 <= rest.left and rest.left <= left - 1
+            assert need - (f.usable - 4) <= ((left - 1) - rest.left) * (f.usable - 4)
+            assert need == (f.usable - 4) + (need - (f.usable - 4))
+            assert need <= (left - rest.left) * (f.usable - 4)
+            return
+
+proof givenAdd(a: List[Step], b: List[Step]):
+    ensure given(a + b) == given(a) + given(b)
+    decreases len(b)
+    if len(b) == 0:
+        assert b == [] and a + b == a
+        return
+    last = b[len(b) - 1]
+    before = b[:len(b) - 1]
+    assert b == before + [last]
+    assert a + b == (a + before) + [last]
+    givenAdd(a, before)
+    match last:
+        case Visit(page):
+            givenVisit(a + before, page)
+        case Give(row):
+            givenGive(a + before, row)
+
+fn given(todo: List[Step]) -> int:
+    decreases len(todo)
+    if len(todo) == 0:
+        return 0
+    rest = todo[:len(todo) - 1]
+    match todo[len(todo) - 1]:
+        case Visit(page):
+            return given(rest)
+        case Give(row):
+            return given(rest) + len(row.record)

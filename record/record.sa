@@ -1,0 +1,110 @@
+use std.math.bits
+
+impl valueAt(s: Bytes, at: int, kind: int) -> Value:
+    if kind == 0:
+        return Null
+    if kind <= 6:
+        return Integer(whole(s, at, width(kind)))
+    if kind == 7:
+        proof:
+            assert all(0 <= b < 256 for b in s)
+            binary.fits(s, at, 7)
+            assert 0 <= binary.big(s, at, 7) and binary.big(s, at, 7) < 0x100000000000000
+        u7: u64 = binary.big(s, at, 7)
+        bits64: u64 = (256 * u7 + s[at + 7]) % 0x10000000000000000
+        assert bits64 == binary.big(s, at, 8)
+        return Real(float.ofBits(bits64))
+    if kind <= 9:
+        return Integer(kind - 8)
+    held = s[at:at + width(kind)].own()
+    if kind % 2 == 0:
+        return Blob(held)
+    return Text(held)
+
+impl whole(s: Bytes, at: int, n: int) -> int:
+    if n == 8:
+        proof:
+            assert all(0 <= b < 256 for b in s)
+            binary.fits(s, at, 7)
+            assert 0 <= binary.big(s, at, 7) and binary.big(s, at, 7) < 0x100000000000000
+        u7: u64 = binary.big(s, at, 7)
+        vv: u64 = (256 * u7 + s[at + 7]) % 0x10000000000000000
+        assert vv == 256 * binary.big(s, at, 7) + s[at + 7]
+        assert 0 <= 256 * binary.big(s, at, 7) + s[at + 7]
+            and 256 * binary.big(s, at, 7) + s[at + 7] < 0x10000000000000000
+        assert binary.big(s, at, 8) == 256 * binary.big(s, at, 7) + s[at + 7]
+        low: int = vv % 0x8000000000000000
+        if vv < 0x8000000000000000:
+            assert s[at] < 128
+            assert low == vv and binary.big(s, at, 8) < 0x8000000000000000
+            assert (1 << 8 * n if s[at] >= 128 else 0) == 0
+            assert binary.big(s, at, 8) - (1 << 8 * n if s[at] >= 128 else 0) == low
+            return low
+        assert s[at] >= 128
+        assert low == vv - 0x8000000000000000
+        assert binary.big(s, at, 8) >= 0x8000000000000000
+        assert 1 << 8 * n == 0x10000000000000000
+        assert binary.big(s, at, 8) - (1 << 8 * n if s[at] >= 128 else 0)
+            == low - 0x7fffffffffffffff - 1
+        return low - 0x7fffffffffffffff - 1
+    proof:
+        assert all(0 <= b < 256 for b in s)
+        assert 1 <= n and n <= 7
+        binary.fits(s, at, n)
+        bits.twoGrows(8 * n, 56)
+        assert bits.two(56) == 0x100000000000000
+        assert bits.two(8 * n) <= bits.two(56)
+        assert binary.big(s, at, n) < bits.two(8 * n)
+        assert 0 <= binary.big(s, at, n) and binary.big(s, at, n) < 0x100000000000000
+        assert 1 << 8 * n == bits.two(8 * n)
+        assert 0 <= (1 << 8 * n) and (1 << 8 * n) <= 0x100000000000000
+    v = binary.big(s, at, n)
+    if s[at] >= 128:
+        return v - (1 << 8 * n)
+    return v
+
+impl read(s: Bytes) -> Option[List[Value]]:
+    head = varint.read(s, 0)
+    if head is None:
+        return None
+    if head.value.x < head.value.end or head.value.x > len(s):
+        return None
+    beginAt = head.value.end
+    beginBody = head.value.x
+    end = head.value.x
+    mut at = beginAt
+    mut body = beginBody
+    mut out: List[Value] = []
+    assert values(s, beginAt, end, beginBody) is None
+        or values(s, beginAt, end, beginBody) is Some
+            and values(s, beginAt, end, beginBody).value == out + values(s, at, end, body).value
+    while at < end:
+        invariant 0 <= at and at <= len(s)
+        invariant 0 <= body and body <= len(s)
+        invariant values(s, beginAt, end, beginBody) is None and values(s, at, end, body) is None
+            or values(s, beginAt, end, beginBody) is Some
+                and values(s, at, end, body) is Some
+                and values(s, beginAt, end, beginBody).value == out + values(s, at, end, body).value
+        decreases end - at
+        kind = varint.read(s, at)
+        if kind is None:
+            assert values(s, at, end, body) is None
+            return None
+        if not isKind(kind.value.x):
+            assert values(s, at, end, body) is None
+            return None
+        w = width(kind.value.x)
+        if w > len(s) - body:
+            assert values(s, at, end, body) is None
+            return None
+        assert 0 <= w and body + w <= len(s)
+        assert at < kind.value.end and kind.value.end <= at + 9 and kind.value.end <= len(s)
+        out.push(valueAt(s, body, kind.value.x))
+        body += w
+        at = kind.value.end
+    if at == end:
+        assert values(s, at, end, body) == Some([])
+        return Some(out)
+    assert at > end
+    assert values(s, at, end, body) is None
+    return None

@@ -1,5 +1,64 @@
 use std.math.bits
 
+impl signed(u: int) -> int:
+    return u
+
+impl read(s: Bytes, at: int) -> Option[Found]:
+    if at < 0 or at >= len(s):
+        assert onward(s, at, 0, 0) is None
+        return None
+    mut pos = at
+    mut n = 0
+    mut u = 0
+    while n < 8:
+        invariant 0 <= n and n <= 8
+        invariant pos == at + n
+        invariant 0 <= u and u < bits.two(7 * n)
+        invariant onward(s, at, 0, 0) == onward(s, pos, n, u)
+        decreases 8 - n
+        if pos >= len(s):
+            assert onward(s, pos, n, u) is None
+            return None
+        b = s[pos]
+        assert 0 <= b and b < 256
+        if b < 128:
+            assert n <= 7
+            proof:
+                bits.twoGrows(7 * n, 49)
+            x = 128 * u + b
+            assert bits.two(7 * n) <= bits.two(49)
+            assert 0 <= x and x < 0x8000000000000000
+            assert onward(s, pos, n, u) == Some(Found(x, pos + 1))
+            return Some(Found(x, pos + 1))
+        proof:
+            bits.twoAdds(7 * n, 7)
+        assert 0 <= 128 * u + b - 128
+        assert 128 * u + b - 128 < bits.two(7 * (n + 1))
+        u = 128 * u + b - 128
+        n += 1
+        pos += 1
+    assert n == 8
+    if pos >= len(s):
+        assert onward(s, pos, 8, u) is None
+        return None
+    assert 0 <= u and u < bits.two(56)
+    assert bits.two(56) == 0x100000000000000
+    uu: u64 = u
+    assert 0 <= uu and uu < bits.two(56)
+    vv: u64 = (256 * uu + s[pos]) % 0x10000000000000000
+    assert vv == 256 * u + s[pos]
+    assert 0 <= 256 * u + s[pos] and 256 * u + s[pos] < 0x10000000000000000
+    assert onward(s, pos, 8, u) == Some(Found(signed(256 * u + s[pos]), pos + 1))
+    low: int = vv % 0x8000000000000000
+    if vv < 0x8000000000000000:
+        assert low == vv and 256 * u + s[pos] < 0x8000000000000000
+        assert signed(256 * u + s[pos]) == 256 * u + s[pos]
+        return Some(Found(low, pos + 1))
+    assert low == vv - 0x8000000000000000
+    assert 256 * u + s[pos] >= 0x8000000000000000
+    assert signed(256 * u + s[pos]) == 256 * u + s[pos] - 0x10000000000000000
+    return Some(Found(low - 0x7fffffffffffffff - 1, pos + 1))
+
 proof fits(s: Bytes, at: int):
     if at > len(s):
         return
@@ -24,9 +83,14 @@ proof onwardFits(s: Bytes, at: int, n: int, u: int):
             assert signed(v) == v - 0x10000000000000000
         return
     if s[at] < 128:
+        assert n <= 7
         x = 128 * u + s[at]
+        bits.twoGrows(7 * (n + 1), 56)
+        bits.twoAdds(7 * n, 7)
         assert bits.two(7 * (n + 1)) <= bits.two(56)
-        assert 0 <= x and x < bits.two(7 * (n + 1))
+        assert 0 <= x and x < 128 * bits.two(7 * n)
+        assert 128 * bits.two(7 * n) == bits.two(7 * (n + 1))
+        assert x < bits.two(7 * (n + 1))
         assert x < 0x8000000000000000
         return
     bits.twoAdds(7 * n, 7)

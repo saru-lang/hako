@@ -1,0 +1,82 @@
+use std.errors
+use std.os
+use std.strconv
+
+type Hako = State
+
+struct Hako implements hako:
+    state: State
+
+    self = self.state
+
+    fn start() -> Hako:
+        return Hako(Fresh)
+
+    fn step(mut self, take e: os.Event) -> os.Ask:
+        was = self.state.replace(Fresh)
+        next = step(was, e)
+        match take next:
+            case Next(state, ask):
+                self.state = state
+                return ask
+
+impl problemText(p: tree.Problem) -> Bytes:
+    match p:
+        case NotDatabase:
+            return "it is no database"
+        case Unsupported:
+            return "it is of a kind that hako cannot read yet"
+        case Damaged(page):
+            mut out = "it is damaged".own()
+            if page != 0:
+                out.append(" in page ")
+                out.append(strconv.intText(page))
+            return out
+
+impl commands(objects: List[schema.Object], n: int) -> Bytes:
+    mut out: Bytes = []
+    for i in range(n):
+        invariant out == commands(objects, i)
+        sql = objects[i].sql.clone()
+        if sql != "":
+            out.append(sql)
+            out.append(";\n")
+    return out
+
+impl start() -> State:
+    return Fresh
+
+impl step(s: State, e: os.Event) -> os.Next[State]:
+    match s:
+        case Fresh:
+            if e is Begin and len(e.args) == 1:
+                path = e.args[0].own()
+                return os.Next(Reading(path.clone()), os.Read(path))
+            return os.Next(Ending(2), os.Warn("usage: hako FILE\n"))
+        case Reading(path):
+            p = path.own()
+            match e:
+                case Got(data):
+                    mut found: Result[Bytes, tree.Problem] = Err(tree.NotDatabase)
+                    if tree.isBytes(data):
+                        found = listing(data)
+                    match take found:
+                        case Err(why):
+                            return os.Next(Ending(1), warnAbout(p, problemText(why)))
+                        case Ok(text):
+                            return os.Next(Ending(0), os.Print(text))
+                case Failed(why):
+                    return os.Next(Ending(1), warnAbout(p, errors.text(why)))
+                case _:
+                    return os.Next(Ending(1), warnAbout(p, "cannot be read"))
+        case Ending(code):
+            return os.Next(Ending(code), os.Done(code))
+
+fn warnAbout(path: Bytes, why: Bytes) -> os.Ask:
+    ensure result == os.Warn("hako: " + path + ": " + why + "\n")
+    mut out = "hako: ".own()
+    out.append(path)
+    out.append(": ")
+    out.append(why)
+    out.append("\n")
+    return os.Warn(out)
