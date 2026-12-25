@@ -1,0 +1,169 @@
+# The functions of SQL that make one value of many rows, as SQLite has them.
+
+use order
+use real
+use record
+use value
+
+# From this size on, a whole number is added in two parts, which floats have
+# exactly.
+private const large = 4503599627370496
+
+type How = Count | Sum | Total | Average | Least | Largest | Joined
+
+# A sum of Integers has no end of its own, but its answer has to be an Integer.
+type Problem = Overflow
+
+# A sum of floats, and what was lost of it by rounding.
+type Floats(sum: float, lost: float)
+
+# How far a sum has come. exact says that only Integers were added yet, and then
+# whole is their sum. over says that they became too large, and only Integers
+# came after that.
+type Adding(count: int, exact: bool, whole: int, floats: Floats, over: bool)
+
+# What a function gives for the values of its argument, one for each row. behind
+# has the second argument of group_concat for each row, or nothing if there is
+# none. With distinct, a value counts only where it is first.
+fn call(
+    how: How,
+    values: List[record.Value],
+    behind: List[record.Value],
+    by: value.Collation,
+    distinct: bool
+) -> Result[record.Value, Problem]:
+    if distinct:
+        those = [[v] for v in values]
+        kept = order.firsts(those, [order.How(by, false)])
+        return ofAll(how, [values[i] for i in kept if 0 <= i < len(values)], [], by)
+    return ofAll(how, values, behind, by)
+
+private fn ofAll(
+    how: How, values: List[record.Value], behind: List[record.Value], by: value.Collation
+) -> Result[record.Value, Problem]:
+    match how:
+        case Count:
+            return Ok(record.Integer(sum(0 if v is Null else 1 for v in values)))
+        case Least:
+            at = furthest(values, false, by)
+            return Ok(values[at] if 0 <= at < len(values) else record.Null)
+        case Largest:
+            at = furthest(values, true, by)
+            return Ok(values[at] if 0 <= at < len(values) else record.Null)
+        case Joined:
+            if all(v is Null for v in values):
+                return Ok(record.Null)
+            return Ok(record.Text(joined(values, behind, len(values))))
+        case Sum:
+            all_ = added(values, len(values))
+            if all_.over:
+                return Err(Overflow)
+            if all_.count == 0:
+                return Ok(record.Null)
+            return Ok(record.Integer(all_.whole) if all_.exact else value.realOf(floatOf(all_)))
+        case Total:
+            return Ok(value.realOf(floatOf(added(values, len(values)))))
+        case Average:
+            all_ = added(values, len(values))
+            if all_.count == 0:
+                return Ok(record.Null)
+            return Ok(value.realOf(floatOf(all_) / float(all_.count)))
+
+# The first n values as text, but NULL, with a comma or what behind has for a
+# value before each but the first.
+private fn joined(values: List[record.Value], behind: List[record.Value], n: int) -> Bytes:
+    decreases n
+    require n <= len(values)
+    if n <= 0:
+        return ""
+    if values[n - 1] is Null:
+        return joined(values, behind, n - 1)
+    if all(v is Null for v in values[:n - 1]):
+        return value.textOf(values[n - 1])
+    between = value.textOf(behind[n - 1]) if n <= len(behind) else ","
+    return joined(values, behind, n - 1) + between + value.textOf(values[n - 1])
+
+# The sum of the first n values.
+private fn added(values: List[record.Value], n: int) -> Adding:
+    decreases n
+    require n <= len(values)
+    if n <= 0:
+        return Adding(0, true, 0, Floats(0.0, 0.0), false)
+    return with(added(values, n - 1), values[n - 1])
+
+private fn with(a: Adding, v: record.Value) -> Adding:
+    if v is Null:
+        return a
+    x = numeric(v)
+    match x:
+        case Integer(n):
+            if not a.exact:
+                return Adding(a.count + 1, false, 0, plusWhole(a.floats, n), a.over)
+            if value.least <= a.whole + n <= value.most:
+                return Adding(a.count + 1, true, a.whole + n, a.floats, false)
+            return Adding(a.count + 1, false, 0, plusWhole(startAt(a.whole), n), true)
+        case _:
+            floats = startAt(a.whole) if a.exact else a.floats
+            return Adding(a.count + 1, false, 0, plus(floats, value.floatOf(v)), false)
+
+# Text that is nothing but a number counts as that number.
+private fn numeric(v: record.Value) -> record.Value:
+    match v:
+        case Text(s):
+            found = value.leading(s)
+            return found.value if found.alone else v
+        case _:
+            return v
+
+private fn plusWhole(a: Floats, n: int) -> Floats:
+    if -large < n < large:
+        return plus(a, float(n))
+    return plus(plus(a, float(n - small(n))), float(small(n)))
+
+# What is left of n by 16384, with the sign of n.
+private fn small(n: int) -> int:
+    return -(-n % 16384) if n < 0 else n % 16384
+
+private fn startAt(n: int) -> Floats:
+    if -large < n < large:
+        return Floats(float(n), 0.0)
+    return Floats(float(n - small(n)), float(small(n)))
+
+# Adds a float as Kahan, Babuska and Neumaier do.
+private fn plus(a: Floats, x: float) -> Floats:
+    s = a.sum + x
+    if float.abs(a.sum) > float.abs(x):
+        return Floats(s, a.lost + (a.sum - s + x))
+    return Floats(s, a.lost + (x - s + a.sum))
+
+private fn floatOf(a: Adding) -> float:
+    if a.exact:
+        return float(a.whole)
+    if float.isNan(a.floats.lost) or real.isInfinite(a.floats.lost):
+        return a.floats.sum
+    return a.floats.sum + a.floats.lost
+
+# The place of the least or largest value, the first of equal ones. NULL counts
+# only if there is nothing else, and then the last one is meant. It is -1 for no
+# values.
+fn furthest(values: List[record.Value], largest: bool, by: value.Collation) -> at: int:
+    ensure -1 <= at < len(values)
+    ensure at >= 0 or len(values) == 0
+    return furthestOf(values, largest, by, len(values))
+
+private fn furthestOf(
+    values: List[record.Value], largest: bool, by: value.Collation, n: int
+) -> at: int:
+    decreases n
+    ensure n < 0 or -1 <= at < n
+    ensure at >= 0 or n <= 0
+    require n <= len(values)
+    if n <= 0:
+        return -1
+    best = furthestOf(values, largest, by, n - 1)
+    if best < 0 or values[best] is Null:
+        return n - 1
+    if values[n - 1] is Null:
+        return best
+    found = value.compare(values[n - 1], values[best], by)
+    return n - 1 if (found > 0 if largest else found < 0) else best

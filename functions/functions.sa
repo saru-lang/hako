@@ -3,6 +3,35 @@ use std.math.big
 use std.strings
 use value
 
+impl isKnown(called: Bytes) -> bool:
+    known = [
+        "abs",
+        "coalesce",
+        "hex",
+        "ifnull",
+        "iif",
+        "instr",
+        "length",
+        "lower",
+        "ltrim",
+        "max",
+        "min",
+        "nullif",
+        "replace",
+        "rtrim",
+        "substr",
+        "substring",
+        "trim",
+        "typeof",
+        "upper"
+    ]
+    mut found = false
+    for i in range(len(known)):
+        invariant found == (called in known[:i])
+        if known[i] == called:
+            found = true
+    return found
+
 impl call(
     name: Bytes, args: List[record.Value], by: value.Collation
 ) -> Result[record.Value, Problem]:
@@ -85,35 +114,6 @@ impl call(
     if hasNull(args):
         return Ok(record.Null)
     return Ok(ofText(strings.toLower(name), args))
-
-impl isKnown(called: Bytes) -> bool:
-    known = [
-        "abs",
-        "coalesce",
-        "hex",
-        "ifnull",
-        "iif",
-        "instr",
-        "length",
-        "lower",
-        "ltrim",
-        "max",
-        "min",
-        "nullif",
-        "replace",
-        "rtrim",
-        "substr",
-        "substring",
-        "trim",
-        "typeof",
-        "upper"
-    ]
-    mut found = false
-    for i in range(len(known)):
-        invariant found == (called in known[:i])
-        if known[i] == called:
-            found = true
-    return found
 
 impl size_(v: record.Value) -> Result[record.Value, Problem]:
     match v:

@@ -2,8 +2,12 @@
 #
 #   hako FILE    prints the commands that made the tables, indexes, views and
 #                triggers of a database
+#   hako FILE SQL
+#                prints the rows that the commands give
 
 use eval
+use query
+use record
 use schema
 use sql
 use std.errors
@@ -12,7 +16,16 @@ use std.strconv
 use tree
 use value
 
-type State = Fresh | Reading(path: Bytes) | Ending(code: int)
+# asked says that the arguments have commands. data is what the file has.
+type State = Fresh
+    | Reading(path: Bytes, asked: bool, text: Bytes)
+    | Asking(path: Bytes, asked: bool, text: Bytes, data: Bytes)
+    | Checking(path: Bytes, asked: bool, text: Bytes, data: Bytes)
+    | Warning(path: Bytes, problem: Bytes)
+    | Ending(code: int)
+
+# What was printed, and what went wrong then, or "".
+type Outcome(printed: Bytes, problem: Bytes)
 
 # What is wrong with a text that should hold commands in SQL, or "" if nothing is.
 fn mistake(text: Bytes) -> Bytes:
@@ -22,9 +35,8 @@ fn mistake(text: Bytes) -> Bytes:
         case Err(why):
             return "syntax error at " + strconv.intText(why.at) + "\n"
 
-# What each SELECT in a text gives, one row for a line with | between its values,
-# as sqlite3 prints them. It can only list expressions for now, without a table,
-# and "error" stands for one that fails.
+# What each SELECT in a text gives with a database without tables, and "error" for
+# one that fails.
 fn answers(text: Bytes) -> Bytes:
     match sql.read(text):
         case Ok(commands):
@@ -36,42 +48,103 @@ private fn answersFrom(commands: List[sql.Command], i: int) -> Bytes:
     decreases len(commands) - i
     if i < 0 or i >= len(commands):
         return ""
-    return answer(commands[i]) + "\n" + answersFrom(commands, i + 1)
+    found = answer(tree.File("", 4096, 4096), commands[i])
+    return ("error\n" if found is Err else found.value) + answersFrom(commands, i + 1)
 
-private fn answer(command: sql.Command) -> Bytes:
+# The rows of the answer to a command, one in a line with | between its values, as
+# sqlite3 prints them.
+private fn answer(f: tree.File, command: sql.Command) -> Result[Bytes, Bytes]:
+    require tree.isSound(f)
     match command:
-        case Read(query):
-            match query.first:
-                case Select(_, columns, from, where, groupBy, having):
-                    if len(from) > 0
-                            or where is Some
-                            or len(groupBy) > 0
-                            or having is Some
-                            or len(query.more) > 0
-                            or len(query.orderBy) > 0
-                            or query.limit is Some:
-                        return "error"
-                    return shownFrom(columns, 0, "")
-                case _:
-                    return "error"
+        case Read(q):
+            match query.answer(f, q):
+                case Ok(rows):
+                    return Ok(shown(rows, len(rows)))
+                case Err(why):
+                    return Err(whyNot(why))
         case _:
-            return "error"
+            return Err("hako can only read yet")
 
-private fn shownFrom(columns: List[sql.Shown], i: int, before: Bytes) -> Bytes:
-    decreases len(columns) - i
-    if i < 0 or i >= len(columns):
-        return before
-    match columns[i]:
-        case Item(e, _):
-            match eval.of(e, [], []):
-                case Ok(v):
-                    return shownFrom(
-                        columns, i + 1, before + ("|" if i > 0 else "") + value.textOf(v)
-                    )
-                case Err(_):
-                    return "error"
-        case _:
-            return "error"
+private fn shown(rows: List[List[record.Value]], n: int) -> Bytes:
+    decreases n
+    require n <= len(rows)
+    if n <= 0:
+        return ""
+    return shown(rows, n - 1) + rowText(rows[n - 1], len(rows[n - 1])) + "\n"
+
+private fn rowText(row: List[record.Value], n: int) -> Bytes:
+    decreases n
+    require n <= len(row)
+    if n <= 0:
+        return ""
+    return rowText(row, n - 1) + ("|" if n > 1 else "") + value.textOf(row[n - 1])
+
+private fn whyNot(p: query.Problem) -> Bytes:
+    match p:
+        case NoTable(name):
+            return "no such table: " + name
+        case BadTable(name, why):
+            return "hako cannot read this yet: " + name
+        case BadFile(why):
+            return problemText(why)
+        case BadExpression(why):
+            return whyNotBound(why)
+        case NothingToShow:
+            return "no tables specified"
+        case NoPlace(at):
+            return "term " + strconv.intText(at) + " of ORDER BY or GROUP BY is out of range"
+        case NoGroups:
+            return "HAVING clause on a non-aggregate query"
+        case NoCount:
+            return "LIMIT and OFFSET need a whole number"
+        case Failed(why):
+            return "integer overflow" if why is Overflow else "ESCAPE needs a single character"
+        case NotYet:
+            return "hako can only read from one table yet"
+
+private fn whyNotBound(p: eval.Problem) -> Bytes:
+    match p:
+        case NoColumn(table, name):
+            return "no such column: " + ("" if table == "" else table + ".") + name
+        case Ambiguous(name):
+            return "ambiguous column name: " + name
+        case NoFunction(name):
+            return "no such function: " + name
+        case WrongCount(name):
+            return "wrong number of arguments to function " + name + "()"
+        case NoCollation(name):
+            return "no such collation sequence: " + name
+        case HexTooLarge(digits):
+            return "hex literal too big: " + digits
+        case Misplaced(name):
+            return "misuse of aggregate: " + name
+        case NotYet:
+            return "hako cannot answer queries within expressions yet"
+
+# What the commands in a text give for a file, up to the first that fails.
+fn answered(data: Bytes, text: Bytes) -> Outcome:
+    require tree.isBytes(data)
+    match tree.open(data):
+        case Err(why):
+            return Outcome("", problemText(why))
+        case Ok(f):
+            match sql.read(text):
+                case Ok(commands):
+                    return answeredFrom(f, commands, 0)
+                case Err(why):
+                    return Outcome("", "syntax error at " + strconv.intText(why.at))
+
+private fn answeredFrom(f: tree.File, commands: List[sql.Command], i: int) -> Outcome:
+    decreases len(commands) - i
+    require tree.isSound(f)
+    if i < 0 or i >= len(commands):
+        return Outcome("", "")
+    match answer(f, commands[i]):
+        case Err(why):
+            return Outcome("", why)
+        case Ok(here):
+            rest = answeredFrom(f, commands, i + 1)
+            return Outcome(here + rest.printed, rest.problem)
 
 fn problemText(p: tree.Problem) -> Bytes:
     match p:
@@ -104,32 +177,74 @@ fn listing(data: Bytes) -> Result[Bytes, tree.Problem]:
                 case Ok(objects):
                     return Ok(commands(objects, len(objects)))
 
+# Whether another program was stopped within a change, so that the file alone does
+# not have the right content: what the -journal beside it says, or the -wal.
+fn isUnfinished(journal: Bytes) -> bool:
+    return len(journal) > 0 and journal[0] != 0
+
 fn start() -> State:
     return Fresh
 
 fn step(s: State, e: os.Event) -> os.Next[State]:
     match s:
         case Fresh:
-            if e is Begin and len(e.args) == 1:
-                return os.Next(Reading(e.args[0]), os.Read(e.args[0]))
-            return os.Next(Ending(2), os.Warn("usage: hako FILE\n"))
-        case Reading(path):
+            if e is Begin and (len(e.args) == 1 or len(e.args) == 2):
+                text = e.args[1] if len(e.args) == 2 else ""
+                return os.Next(Reading(e.args[0], len(e.args) == 2, text), os.Read(e.args[0]))
+            return os.Next(Ending(2), os.Warn("usage: hako FILE [SQL]\n"))
+        case Reading(path, asked, text):
             match e:
                 case Got(data):
-                    found = listing(data) if tree.isBytes(data) else Err(tree.NotDatabase)
-                    if found is Err:
-                        return os.Next(
-                            Ending(1),
-                            os.Warn("hako: " + path + ": " + problemText(found.why) + "\n")
-                        )
-                    return os.Next(Ending(0), os.Print(found.value))
+                    if not tree.isBytes(data):
+                        return failing(path, "it is no database")
+                    return os.Next(Asking(path, asked, text, data), os.Read(path + "-journal"))
                 case Failed(why):
-                    return os.Next(
-                        Ending(1), os.Warn("hako: " + path + ": " + errors.text(why) + "\n")
-                    )
+                    return failing(path, errors.text(why))
                 case _:
-                    return os.Next(Ending(1), os.Warn("hako: " + path + ": cannot be read\n"))
+                    return failing(path, "cannot be read")
+        case Asking(path, asked, text, data):
+            match e:
+                case Got(journal):
+                    if isUnfinished(journal):
+                        return failing(path, "a change was not finished, see " + path + "-journal")
+                    return os.Next(Checking(path, asked, text, data), os.Read(path + "-wal"))
+                case Failed(why):
+                    if why is NotFound:
+                        return os.Next(Checking(path, asked, text, data), os.Read(path + "-wal"))
+                    return failing(path + "-journal", errors.text(why))
+                case _:
+                    return failing(path + "-journal", "cannot be read")
+        case Checking(path, asked, text, data):
+            match e:
+                case Got(log):
+                    if len(log) > 0:
+                        return failing(path, "hako cannot read " + path + "-wal yet")
+                    return printing(path, asked, text, data)
+                case Failed(why):
+                    if why is NotFound:
+                        return printing(path, asked, text, data)
+                    return failing(path + "-wal", errors.text(why))
+                case _:
+                    return failing(path + "-wal", "cannot be read")
+        case Warning(path, problem):
+            return failing(path, problem)
         case Ending(code):
             return os.Next(s, os.Done(code))
+
+private fn failing(path: Bytes, problem: Bytes) -> os.Next[State]:
+    return os.Next(Ending(1), os.Warn("hako: " + path + ": " + problem + "\n"))
+
+private fn printing(path: Bytes, asked: bool, text: Bytes, data: Bytes) -> os.Next[State]:
+    if not tree.isBytes(data):
+        return failing(path, "it is no database")
+    if not asked:
+        found = listing(data)
+        if found is Err:
+            return failing(path, problemText(found.why))
+        return os.Next(Ending(0), os.Print(found.value))
+    all_ = answered(data, text)
+    if all_.problem == "":
+        return os.Next(Ending(0), os.Print(all_.printed))
+    return os.Next(Warning(path, all_.problem), os.Print(all_.printed))
 
 program hako = os.Program(start, step)

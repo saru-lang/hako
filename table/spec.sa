@@ -1,0 +1,276 @@
+# The tables of a database: their columns, and the values that their rows have.
+
+use eval
+use record
+use schema
+use sql
+use std.strings
+use tree
+use value
+
+# other is the value for rows that were stored before the column was added.
+type Column(name: Bytes, affinity: value.Affinity, by: value.Collation, other: record.Value)
+
+# root is the first page of its tree. alias is the column that stands for the
+# number of a row, if there is one. places says for each column where its value
+# stands in a record. The rows of a table with numbers are in a tree of rows, and
+# those of a table WITHOUT ROWID in one of keys.
+type Table(root: int, columns: List[Column], alias: Option[int], places: List[int], numbered: bool):
+    invariant len(self.places) == len(self.columns)
+
+type Problem = Missing
+    # A view. It has no rows of its own.
+    | IsView
+    # Virtual tables, computed columns, and what hako cannot read otherwise.
+    | NotYet
+
+# A column of the primary key, by its number, and how it is compared there.
+private type Key(at: int, by: value.Collation)
+
+# The table with a name. The case of a to z does not count.
+fn named(objects: List[schema.Object], name: Bytes) -> Result[Table, Problem]:
+    if strings.equalFold(name, "sqlite_schema") or strings.equalFold(name, "sqlite_master"):
+        return Ok(listing())
+    return namedFrom(objects, name, 0)
+
+# The table that lists all others, as sqlite_schema.
+private fn listing() -> Table:
+    textual = value.Textual
+    return Table(
+        1,
+        [
+            Column("type", textual, value.Binary, record.Null),
+            Column("name", textual, value.Binary, record.Null),
+            Column("tbl_name", textual, value.Binary, record.Null),
+            Column("rootpage", value.Whole, value.Binary, record.Null),
+            Column("sql", textual, value.Binary, record.Null)
+        ],
+        None,
+        [0, 1, 2, 3, 4],
+        true
+    )
+
+private fn namedFrom(objects: List[schema.Object], name: Bytes, i: int) -> Result[Table, Problem]:
+    decreases len(objects) - i
+    if i < 0 or i >= len(objects):
+        return Err(Missing)
+    o = objects[i]
+    if not strings.equalFold(o.name, name) or o.kind != "table" and o.kind != "view":
+        return namedFrom(objects, name, i + 1)
+    if o.kind == "view":
+        return Err(IsView)
+    match sql.read(o.sql):
+        case Err(_):
+            return Err(NotYet)
+        case Ok(commands):
+            if len(commands) != 1:
+                return Err(NotYet)
+            return made(commands[0], o.root)
+
+# The table that a CREATE TABLE makes.
+fn made(command: sql.Command, root: int) -> Result[Table, Problem]:
+    match command:
+        case CreateTable(_, _, defs, rules, withoutRowid, strict):
+            columns = [column(d, strict) for d in defs]
+            if any(c is None for c in columns):
+                return Err(NotYet)
+            known = [c.value for c in columns if c is Some]
+            keys = keysOf(defs, rules, known)
+            if keys is None:
+                return Err(NotYet)
+            if withoutRowid:
+                order = onlyFirst(keys.value, len(keys.value))
+                return Ok(
+                    Table(
+                        root,
+                        known,
+                        None,
+                        [placeOf(order, i, len(known)) for i in range(len(known))],
+                        false
+                    )
+                )
+            return Ok(
+                Table(
+                    root,
+                    known,
+                    aliasOf(defs, rules, keys.value),
+                    [i for i in range(len(known))],
+                    true
+                )
+            )
+        case _:
+            return Err(NotYet)
+
+# A column, or None if it is a computed one or has a collation that nobody knows.
+private fn column(d: sql.ColumnDef, strict: bool) -> Option[Column]:
+    affinity = value.Raw
+        if strict and strings.equalFold(d.kind, "ANY")
+        else value.affinityOf(d.kind)
+    by = collationOf(d.rules, len(d.rules))
+    if by is None or any(r is Generated for r in d.rules):
+        return None
+    return Some(Column(d.name, affinity, by.value, otherOf(d.rules, affinity, len(d.rules))))
+
+# The last of the first n rules counts.
+private fn collationOf(rules: List[sql.Rule], n: int) -> Option[value.Collation]:
+    decreases n
+    require n <= len(rules)
+    if n <= 0:
+        return Some(value.Binary)
+    match rules[n - 1]:
+        case CollatedBy(name):
+            return value.collationOf(name)
+        case _:
+            return collationOf(rules, n - 1)
+
+private fn otherOf(rules: List[sql.Rule], affinity: value.Affinity, n: int) -> record.Value:
+    decreases n
+    require n <= len(rules)
+    if n <= 0:
+        return record.Null
+    match rules[n - 1]:
+        case Default(e):
+            return value.kept(constant(e), affinity)
+        case _:
+            return otherOf(rules, affinity, n - 1)
+
+# What DEFAULT gives, or NULL if it is not the same for all rows.
+private fn constant(e: sql.Expr) -> record.Value:
+    match eval.bind(e, eval.Scope([], [], false)):
+        case Ok(bound):
+            v = eval.of(bound.expr, [], [])
+            return v.value if v is Ok else record.Null
+        case Err(_):
+            return record.Null
+
+# The primary key, or None if it names a column that is not there.
+private fn keysOf(
+    defs: List[sql.ColumnDef], rules: List[sql.TableRule], columns: List[Column]
+) -> Option[List[Key]]:
+    told = keyRule(rules, 0)
+    if told is None:
+        return Some(
+            [
+                Key(i, columns[i].by)
+                for i in range(len(columns))
+                if i < len(defs) and any(r is PrimaryKey for r in defs[i].rules)
+            ]
+        )
+    keys = [key(k, columns) for k in told.value]
+    return None if any(k is None for k in keys) else Some([k.value for k in keys if k is Some])
+
+private fn keyRule(rules: List[sql.TableRule], i: int) -> Option[List[sql.Key]]:
+    decreases len(rules) - i
+    if i < 0 or i >= len(rules):
+        return None
+    match rules[i]:
+        case PrimaryKeys(keys, _):
+            return Some(keys)
+        case _:
+            return keyRule(rules, i + 1)
+
+private fn key(k: sql.Key, columns: List[Column]) -> Option[Key]:
+    at = columnAt(columns, k.name, 0)
+    if at < 0 or at >= len(columns):
+        return None
+    if k.by is None:
+        return Some(Key(at, columns[at].by))
+    by = value.collationOf(k.by.value)
+    return None if by is None else Some(Key(at, by.value))
+
+# The place of the column with a name from i on, or how many there are.
+private fn columnAt(columns: List[Column], name: Bytes, i: int) -> at: int:
+    decreases len(columns) - i
+    ensure i <= at and (at <= len(columns) or at == i)
+    if i < 0 or i >= len(columns) or strings.equalFold(columns[i].name, name):
+        return i
+    return columnAt(columns, name, i + 1)
+
+# The first n keys without those that are there before.
+private fn onlyFirst(keys: List[Key], n: int) -> List[Key]:
+    decreases n
+    require n <= len(keys)
+    if n <= 0:
+        return []
+    before = onlyFirst(keys, n - 1)
+    return before if keys[n - 1] in before else before + [keys[n - 1]]
+
+# Where column i of so many stands in a record of a table WITHOUT ROWID, which has
+# the key first, and then all other columns.
+private fn placeOf(keys: List[Key], i: int, count: int) -> int:
+    at = keyAt(keys, i, 0)
+    if at < len(keys):
+        return at
+    return len(keys) + sum(1 if keyAt(keys, j, 0) >= len(keys) else 0 for j in range(i))
+
+private fn keyAt(keys: List[Key], column_: int, i: int) -> at: int:
+    decreases len(keys) - i
+    ensure i <= at and (at <= len(keys) or at == i)
+    if i < 0 or i >= len(keys) or keys[i].at == column_:
+        return i
+    return keyAt(keys, column_, i + 1)
+
+# A key of one column with the type INTEGER is the number of the row. One that a
+# column has itself with DESC is not, which is an old mistake of SQLite that has
+# to stay.
+private fn aliasOf(
+    defs: List[sql.ColumnDef], rules: List[sql.TableRule], keys: List[Key]
+) -> Option[int]:
+    if len(keys) != 1:
+        return None
+    at = keys[0].at
+    if at < 0 or at >= len(defs) or not strings.equalFold(defs[at].kind, "INTEGER"):
+        return None
+    if keyRule(rules, 0) is None and any(r is PrimaryKey and r.down for r in defs[at].rules):
+        return None
+    return Some(at)
+
+# The names of the columns for expressions, for a table that a query calls so. The
+# last one is the number of the row.
+fn names(t: Table, called: Bytes) -> List[eval.Column]:
+    shown = [
+        eval.Column(called, c.name, eval.Shape(Some(c.affinity), Some(eval.By(c.by, false))), false)
+        for c in t.columns
+    ]
+    number = eval.Column(called, "rowid", eval.Shape(Some(value.Whole), None), true)
+    return shown + ([number] if t.numbered else [])
+
+# The rows of a table, each with a value for each of its names.
+fn rows(f: tree.File, t: Table) -> Result[List[List[record.Value]], tree.Problem]:
+    require tree.isSound(f)
+    found = try tree.rows(f, t.root, t.numbered)
+    records = [record.read(r.record) for r in found]
+    if any(r is None for r in records):
+        return Err(tree.Damaged(t.root))
+    return Ok(firstRows(t, found, len(found)))
+
+private fn firstRows(t: Table, found: List[tree.Row], n: int) -> List[List[record.Value]]:
+    decreases n
+    require n <= len(found)
+    if n <= 0:
+        return []
+    r = found[n - 1]
+    return firstRows(t, found, n - 1) + [row(t, r.id, there(record.read(r.record)))]
+
+private fn there(r: Option[List[record.Value]]) -> List[record.Value]:
+    return r.value if r is Some else []
+
+fn row(t: Table, id: int, values: List[record.Value]) -> List[record.Value]:
+    return [valueAt(t, i, id, values) for i in range(len(t.columns))]
+        + ([record.Integer(id)] if t.numbered else [])
+
+law rowFits(t: Table, called: Bytes, id: int, values: List[record.Value]):
+    ensure len(row(t, id, values)) == len(names(t, called))
+
+private fn valueAt(t: Table, i: int, id: int, values: List[record.Value]) -> record.Value:
+    require 0 <= i < len(t.columns)
+    if t.alias == Some(i):
+        return record.Integer(id)
+    at = t.places[i]
+    if at < 0 or at >= len(values):
+        return t.columns[i].other
+    # A REAL that is a whole number is stored as an Integer.
+    v = values[at]
+    return value.kept(v, value.Floating)
+        if v is Integer and t.columns[i].affinity is Floating
+        else v

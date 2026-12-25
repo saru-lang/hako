@@ -1,0 +1,18 @@
+PRAGMA page_size=512;
+create table t(a integer, b, c text collate nocase, d real);
+insert into t values(1,10,'x',1.5),(1,20,'X',2),(2,5,'y',-3),(2,NULL,'z',NULL),(3,NULL,'q',0.1),(3,NULL,'r',1e300),(1,7,'w',4);
+create table k(id integer primary key, n text, v numeric);
+insert into k values(5,'five','5.0'),(-2,'minus','x'),(100,'5','7'),(7,NULL,NULL);
+create table desc_(x integer primary key desc, y); insert into desc_(y) values(5);
+create table desc2(x integer, y, primary key(x desc)); insert into desc2(y) values(5);
+create table w(a,b,c, primary key(c,a)) without rowid; insert into w values(1,2,3),(4,5,1),(0,1,3);
+create table w2(a text,b,z, primary key(a,a collate nocase,b,a)) without rowid; insert into w2 values('x',2,9),('X',1,8);
+create table d(a); insert into d values(1);
+alter table d add column b integer default '7'; alter table d add c default true; alter table d add e text default 5; alter table d add f default -3; alter table d add g default abc; alter table d add h real default 2; alter table d add i default x'41'; alter table d add l default null;
+create table s(z any) strict; insert into s values('5');
+create table sn(z any); insert into sn values('5');
+create table none_(a, b text);
+create table tr(true, rowid); insert into tr values(5,6);
+create view vw as select 1;
+create table g(a, b as (a+1)); insert into g(a) values(1);
+create table big(p); insert into big values('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),(9223372036854775807),(1),('3x'),(0.5);

@@ -790,10 +790,6 @@ impl worded(ts: List[words.Token], at: int, deep: int) -> Result[Got[Expr], Wron
         return Err(Wrong(at))
     if isKey(ts, at, "NULL"):
         return Ok(Got(Null, at + 1))
-    if isKey(ts, at, "TRUE"):
-        return Ok(Got(Number("1"), at + 1))
-    if isKey(ts, at, "FALSE"):
-        return Ok(Got(Number("0"), at + 1))
     if isKey(ts, at, "NOT"):
         of = try expr(ts, at + 1, comparing, deep)
         return Ok(Got(Unary(Not, of.value.clone()), of.next))
