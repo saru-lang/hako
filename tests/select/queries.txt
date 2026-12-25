@@ -131,3 +131,6 @@ select c, count(*) from t group by c collate binary
 select count(*) from t where c like 'X'
 select rowid from k where rowid between 5 and 10
 select x.id from k x where x.n is null
+select a, b from t order by 9007199254740993, a desc, b
+select a, b from t order by -2147483648, b, a
+select a from t order by 2147483647

@@ -226,21 +226,23 @@ private fn term(
                     return Ok(shown[i].bound)
             return bound(e, scope)
 
-# The number that a term is, if it is nothing else.
-private fn placeOf(e: sql.Expr) -> Option[int]:
+# The number that a term is, if it is nothing else. One of more than 32 bits is a
+# value like any other.
+private fn placeOf(e: sql.Expr) -> n: Option[int]:
     decreases size(e)
+    ensure n is None or -0x7fffffff <= n.value <= 0x7fffffff
     match e:
         case Number(digits):
             match value.leading(digits).value:
-                case Integer(n):
-                    return Some(n)
+                case Integer(whole):
+                    return Some(whole) if -0x7fffffff <= whole <= 0x7fffffff else None
                 case _:
                     return None
         case Unary(op, a):
-            n = placeOf(a)
-            if n is None or not (op is Plus or op is Minus):
+            inner = placeOf(a)
+            if inner is None or not (op is Plus or op is Minus):
                 return None
-            return Some(-n.value if op is Minus else n.value)
+            return Some(-inner.value if op is Minus else inner.value)
         case _:
             return None
 
