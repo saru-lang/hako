@@ -98,20 +98,8 @@ check_db "$tmp/long.db"
 
 # A damaged file must end within 5 seconds with exit code 0 or 1, never by a signal.
 run_damaged() {
-    "$hako" "$1" >/dev/null 2>&1 &
-    pid=$!
-    n=0
-    while kill -0 "$pid" 2>/dev/null; do
-        if [ "$n" -ge 50 ]; then
-            kill -9 "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            fail "hako took too long on $1"
-        fi
-        sleep 0.1
-        n=$((n + 1))
-    done
     status=0
-    wait "$pid" || status=$?
+    perl -e 'alarm 5; exec @ARGV' "$hako" "$1" >/dev/null 2>&1 || status=$?
     if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
         fail "hako ended with status $status on $1"
     fi

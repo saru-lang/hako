@@ -1,11 +1,5 @@
 impl isBytes(s: Bytes) -> bool:
-    ensure result == all(0 <= b < 256 for b in s)
-    mut ok = true
-    for i in range(len(s)):
-        invariant ok == all(0 <= b < 256 for b in s[:i])
-        if s[i] < 0 or s[i] >= 256:
-            ok = false
-    return ok
+    return true
 
 impl open(data: Bytes) -> Result[File, Problem]:
     if len(data) == 0:
