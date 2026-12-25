@@ -1469,3 +1469,348 @@ impl compute(how: Sum, a: record.Value, b: record.Value) -> record.Value:
             assert wholeResult(how, ix, iy) is Some
             assert wholeResult(how, ix, iy).value < least or wholeResult(how, ix, iy).value > most
     return realResult(how, floatOf(x), floatOf(y))
+
+impl isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
+    mut rows: List[List[int]] = []
+    mut base: List[int] = []
+    base.push(1)
+    for k in range(len(s)):
+        invariant len(base) == k + 1
+        invariant base[0] == 1 and all(base[j] == 0 for j in range(1, k + 1))
+        base.push(0)
+    proof:
+        assert len(base) == len(s) + 1
+        assert base[0] == 1 and all(base[j] == 0 for j in range(1, len(s) + 1))
+        assert all(
+            base[len(s) - u] == (1 if isLike(pattern, len(pattern), s, u, escape) else 0)
+            for u in range(len(s) + 1)
+        )
+    rows.push(base)
+    proof:
+        assert len(rows) == 1
+        assert len(rows[0]) == len(s) + 1
+        assert all(
+            rows[0][len(s) - u] == (1 if isLike(pattern, len(pattern), s, u, escape) else 0)
+            for u in range(len(s) + 1)
+        )
+    mut q = len(pattern)
+    while q > p:
+        invariant p <= q and q <= len(pattern)
+        invariant len(rows) == len(pattern) - q + 1
+        invariant all(len(rows[k]) == len(s) + 1 for k in range(len(rows)))
+        invariant all(
+            all(
+                rows[len(pattern) - r][len(s) - u]
+                    == (1 if isLike(pattern, r, s, u, escape) else 0)
+                for u in range(len(s) + 1)
+            )
+            for r in range(q, len(pattern) + 1)
+        )
+        decreases q - p
+        q -= 1
+        end = charEnd(pattern, q)
+        part = pattern[q:end]
+        mut newRow: List[int] = []
+        mut t = len(s)
+        while t >= 0:
+            invariant -1 <= t and t <= len(s)
+            invariant len(newRow) == len(s) - t
+            invariant all(
+                newRow[len(s) - u] == (1 if isLike(pattern, q, s, u, escape) else 0)
+                for u in range(t + 1, len(s) + 1)
+            )
+            decreases t + 1
+            mut val = 0
+            if part == escape:
+                if end == len(pattern):
+                    proof:
+                        assert isLike(pattern, q, s, t, escape) == false
+                    val = 0
+                else:
+                    to = charEnd(pattern, end)
+                    nextPart = pattern[end:to]
+                    if t == len(s):
+                        proof:
+                            assert isLike(pattern, q, s, t, escape) == false
+                        val = 0
+                    else:
+                        next = charEnd(s, t)
+                        ok = isSameChar(nextPart, s[t:next])
+                        proof:
+                            assert 0 <= next and next <= len(s)
+                            assert 0 <= len(pattern) - to and len(pattern) - to < len(rows)
+                            assert len(rows[len(pattern) - to]) == len(s) + 1
+                            assert 0 <= len(s) - next and len(s) - next < len(s) + 1
+                        val = 1 if ok and rows[len(pattern) - to][len(s) - next] == 1 else 0
+                        proof:
+                            assert isLike(pattern, q, s, t, escape)
+                                == (ok and isLike(pattern, to, s, next, escape))
+                            assert rows[len(pattern) - to][len(s) - next]
+                                == (1 if isLike(pattern, to, s, next, escape) else 0)
+                            assert val == (1 if isLike(pattern, q, s, t, escape) else 0)
+            elif part == "%":
+                proof:
+                    assert 0 <= len(pattern) - end and len(pattern) - end < len(rows)
+                    assert len(rows[len(pattern) - end]) == len(s) + 1
+                prevRowP: view List[int] = rows[len(pattern) - end]
+                if t == len(s):
+                    val = 1 if prevRowP[0] == 1 else 0
+                    proof:
+                        assert isLike(pattern, q, s, t, escape)
+                            == isLike(pattern, end, s, t, escape)
+                        assert prevRowP[0] == (1 if isLike(pattern, end, s, t, escape) else 0)
+                        assert val == (1 if isLike(pattern, q, s, t, escape) else 0)
+                else:
+                    next = charEnd(s, t)
+                    proof:
+                        assert 0 <= next and next <= len(s)
+                        assert 0 <= len(s) - t and len(s) - t < len(s) + 1
+                        assert 0 <= len(s) - next and len(s) - next < len(newRow)
+                    val = 1 if prevRowP[len(s) - t] == 1 or newRow[len(s) - next] == 1 else 0
+                    proof:
+                        assert isLike(pattern, q, s, t, escape)
+                            == (isLike(pattern, end, s, t, escape)
+                                or t < len(s) and isLike(pattern, q, s, next, escape))
+                        assert prevRowP[len(s) - t] == (1 if isLike(pattern, end, s, t, escape) else 0)
+                        assert newRow[len(s) - next] == (1 if isLike(pattern, q, s, next, escape) else 0)
+                        assert val == (1 if isLike(pattern, q, s, t, escape) else 0)
+            else:
+                if t == len(s):
+                    proof:
+                        assert isLike(pattern, q, s, t, escape) == false
+                    val = 0
+                else:
+                    next = charEnd(s, t)
+                    proof:
+                        assert 0 <= len(pattern) - end and len(pattern) - end < len(rows)
+                        assert len(rows[len(pattern) - end]) == len(s) + 1
+                        assert 0 <= next and next <= len(s)
+                        assert 0 <= len(s) - next and len(s) - next < len(s) + 1
+                    prevRowC: view List[int] = rows[len(pattern) - end]
+                    ok = part == "_" or isSameChar(part, s[t:next])
+                    val = 1 if ok and prevRowC[len(s) - next] == 1 else 0
+                    proof:
+                        assert isLike(pattern, q, s, t, escape)
+                            == ((part == "_" or isSameChar(part, s[t:next]))
+                                and isLike(pattern, end, s, next, escape))
+                        assert prevRowC[len(s) - next]
+                            == (1 if isLike(pattern, end, s, next, escape) else 0)
+                        assert val == (1 if isLike(pattern, q, s, t, escape) else 0)
+            newRow.push(val)
+            proof:
+                assert newRow[len(s) - t] == val
+                assert all(
+                    newRow[len(s) - u] == (1 if isLike(pattern, q, s, u, escape) else 0)
+                    for u in range(t, len(s) + 1)
+                )
+            t -= 1
+        proof:
+            assert len(newRow) == len(s) + 1
+            assert all(
+                newRow[len(s) - u] == (1 if isLike(pattern, q, s, u, escape) else 0)
+                for u in range(len(s) + 1)
+            )
+        rows.push(newRow)
+        proof:
+            assert len(rows) == len(pattern) - q + 1
+            assert all(len(rows[k]) == len(s) + 1 for k in range(len(rows)))
+            assert all(
+                all(
+                    rows[len(pattern) - r][len(s) - u]
+                        == (1 if isLike(pattern, r, s, u, escape) else 0)
+                    for u in range(len(s) + 1)
+                )
+                for r in range(q, len(pattern) + 1)
+            )
+    proof:
+        assert all(
+            all(
+                rows[len(pattern) - r][len(s) - u]
+                    == (1 if isLike(pattern, r, s, u, escape) else 0)
+                for u in range(len(s) + 1)
+            )
+            for r in range(p, len(pattern) + 1)
+        )
+    proof:
+        assert 0 <= len(pattern) - p and len(pattern) - p < len(rows)
+        assert len(rows[len(pattern) - p]) == len(s) + 1
+        assert 0 <= len(s) - i and len(s) - i < len(s) + 1
+        assert rows[len(pattern) - p][len(s) - i]
+            == (1 if isLike(pattern, p, s, i, escape) else 0)
+    return rows[len(pattern) - p][len(s) - i] == 1
+
+impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
+    mut rows: List[List[int]] = []
+    mut base: List[int] = []
+    base.push(1)
+    for k in range(len(s)):
+        invariant len(base) == k + 1
+        invariant base[0] == 1 and all(base[j] == 0 for j in range(1, k + 1))
+        base.push(0)
+    proof:
+        assert len(base) == len(s) + 1
+        assert base[0] == 1 and all(base[j] == 0 for j in range(1, len(s) + 1))
+        assert all(
+            base[len(s) - u] == (1 if isGlob(pattern, len(pattern), s, u) else 0)
+            for u in range(len(s) + 1)
+        )
+    rows.push(base)
+    proof:
+        assert len(rows) == 1
+        assert len(rows[0]) == len(s) + 1
+        assert all(
+            rows[0][len(s) - u] == (1 if isGlob(pattern, len(pattern), s, u) else 0)
+            for u in range(len(s) + 1)
+        )
+    mut q = len(pattern)
+    while q > p:
+        invariant p <= q and q <= len(pattern)
+        invariant len(rows) == len(pattern) - q + 1
+        invariant all(len(rows[k]) == len(s) + 1 for k in range(len(rows)))
+        invariant all(
+            all(
+                rows[len(pattern) - r][len(s) - u]
+                    == (1 if isGlob(pattern, r, s, u) else 0)
+                for u in range(len(s) + 1)
+            )
+            for r in range(q, len(pattern) + 1)
+        )
+        decreases q - p
+        q -= 1
+        end = charEnd(pattern, q)
+        mut newRow: List[int] = []
+        mut t = len(s)
+        while t >= 0:
+            invariant -1 <= t and t <= len(s)
+            invariant len(newRow) == len(s) - t
+            invariant all(
+                newRow[len(s) - u] == (1 if isGlob(pattern, q, s, u) else 0)
+                for u in range(t + 1, len(s) + 1)
+            )
+            decreases t + 1
+            mut val = 0
+            if pattern[q] == '*':
+                proof:
+                    assert 0 <= len(pattern) - end and len(pattern) - end < len(rows)
+                    assert len(rows[len(pattern) - end]) == len(s) + 1
+                prevStar: view List[int] = rows[len(pattern) - end]
+                if t == len(s):
+                    val = 1 if prevStar[0] == 1 else 0
+                    proof:
+                        assert isGlob(pattern, q, s, t)
+                            == isGlob(pattern, end, s, t)
+                        assert prevStar[0] == (1 if isGlob(pattern, end, s, t) else 0)
+                        assert val == (1 if isGlob(pattern, q, s, t) else 0)
+                else:
+                    next = charEnd(s, t)
+                    proof:
+                        assert 0 <= next and next <= len(s)
+                        assert 0 <= len(s) - t and len(s) - t < len(s) + 1
+                        assert 0 <= len(s) - next and len(s) - next < len(newRow)
+                    val = 1 if prevStar[len(s) - t] == 1 or newRow[len(s) - next] == 1 else 0
+                    proof:
+                        assert isGlob(pattern, q, s, t)
+                            == (isGlob(pattern, end, s, t)
+                                or t < len(s) and isGlob(pattern, q, s, next))
+                        assert prevStar[len(s) - t] == (1 if isGlob(pattern, end, s, t) else 0)
+                        assert newRow[len(s) - next] == (1 if isGlob(pattern, q, s, next) else 0)
+                        assert val == (1 if isGlob(pattern, q, s, t) else 0)
+            elif t == len(s):
+                proof:
+                    assert isGlob(pattern, q, s, t) == false
+                val = 0
+            else:
+                next = charEnd(s, t)
+                proof:
+                    assert 0 <= next and next <= len(s)
+                if pattern[q] == '?':
+                    proof:
+                        assert 0 <= len(pattern) - end and len(pattern) - end < len(rows)
+                        assert len(rows[len(pattern) - end]) == len(s) + 1
+                        assert 0 <= len(s) - next and len(s) - next < len(s) + 1
+                    prevAny: view List[int] = rows[len(pattern) - end]
+                    val = 1 if prevAny[len(s) - next] == 1 else 0
+                    proof:
+                        assert isGlob(pattern, q, s, t) == isGlob(pattern, end, s, next)
+                        assert prevAny[len(s) - next] == (1 if isGlob(pattern, end, s, next) else 0)
+                        assert val == (1 if isGlob(pattern, q, s, t) else 0)
+                elif pattern[q] == '[':
+                    except_ = end < len(pattern) and pattern[end] == '^'
+                    from = end + 1 if except_ else end
+                    close = setEnd(pattern, from + 1)
+                    if close is None:
+                        proof:
+                            assert isGlob(pattern, q, s, t) == false
+                        val = 0
+                    else:
+                        closeAt = close.value
+                        nextPattern = closeAt + 1
+                        proof:
+                            assert 0 <= nextPattern and nextPattern <= len(pattern)
+                            assert 0 <= len(pattern) - nextPattern
+                            assert len(pattern) - nextPattern < len(rows)
+                            assert len(rows[len(pattern) - nextPattern]) == len(s) + 1
+                            assert 0 <= len(s) - next and len(s) - next < len(s) + 1
+                        prevSet: view List[int] = rows[len(pattern) - nextPattern]
+                        inside = isAmong(pattern[from:closeAt], 0, s[t:next])
+                        val = 1 if inside != except_ and prevSet[len(s) - next] == 1 else 0
+                        proof:
+                            assert isGlob(pattern, q, s, t)
+                                == (inside != except_ and isGlob(pattern, nextPattern, s, next))
+                            assert prevSet[len(s) - next]
+                                == (1 if isGlob(pattern, nextPattern, s, next) else 0)
+                            assert val == (1 if isGlob(pattern, q, s, t) else 0)
+                else:
+                    proof:
+                        assert 0 <= len(pattern) - end and len(pattern) - end < len(rows)
+                        assert len(rows[len(pattern) - end]) == len(s) + 1
+                        assert 0 <= len(s) - next and len(s) - next < len(s) + 1
+                    prevLit: view List[int] = rows[len(pattern) - end]
+                    same = pattern[q:end] == s[t:next]
+                    val = 1 if same and prevLit[len(s) - next] == 1 else 0
+                    proof:
+                        assert isGlob(pattern, q, s, t)
+                            == (pattern[q:end] == s[t:next] and isGlob(pattern, end, s, next))
+                        assert prevLit[len(s) - next] == (1 if isGlob(pattern, end, s, next) else 0)
+                        assert val == (1 if isGlob(pattern, q, s, t) else 0)
+            newRow.push(val)
+            proof:
+                assert newRow[len(s) - t] == val
+                assert all(
+                    newRow[len(s) - u] == (1 if isGlob(pattern, q, s, u) else 0)
+                    for u in range(t, len(s) + 1)
+                )
+            t -= 1
+        proof:
+            assert len(newRow) == len(s) + 1
+            assert all(
+                newRow[len(s) - u] == (1 if isGlob(pattern, q, s, u) else 0)
+                for u in range(len(s) + 1)
+            )
+        rows.push(newRow)
+        proof:
+            assert len(rows) == len(pattern) - q + 1
+            assert all(len(rows[k]) == len(s) + 1 for k in range(len(rows)))
+            assert all(
+                all(
+                    rows[len(pattern) - r][len(s) - u]
+                        == (1 if isGlob(pattern, r, s, u) else 0)
+                    for u in range(len(s) + 1)
+                )
+                for r in range(q, len(pattern) + 1)
+            )
+    proof:
+        assert all(
+            all(
+                rows[len(pattern) - r][len(s) - u]
+                    == (1 if isGlob(pattern, r, s, u) else 0)
+                for u in range(len(s) + 1)
+            )
+            for r in range(p, len(pattern) + 1)
+        )
+        assert 0 <= len(pattern) - p and len(pattern) - p < len(rows)
+        assert len(rows[len(pattern) - p]) == len(s) + 1
+        assert 0 <= len(s) - i and len(s) - i < len(s) + 1
+        assert rows[len(pattern) - p][len(s) - i]
+            == (1 if isGlob(pattern, p, s, i) else 0)
+    return rows[len(pattern) - p][len(s) - i] == 1

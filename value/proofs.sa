@@ -953,3 +953,18 @@ proof floorDivPow(x: int, k: int):
     assert 0 <= R and R < t
     assert x == t * (-q - 1) + R
     bits.divided(x, t, -q - 1, R)
+
+proof setSame(a: List[int], i: int, x: int):
+    require 0 <= i and i < len(a)
+    ensure set(a, i, x)[i] == x
+    pass
+
+proof setOther(a: List[int], i: int, x: int, j: int):
+    require 0 <= i and i < len(a) and 0 <= j and j < len(a) and i != j
+    ensure set(a, i, x)[j] == a[j]
+    pass
+
+proof setLen(a: List[int], i: int, x: int):
+    require 0 <= i and i < len(a)
+    ensure len(set(a, i, x)) == len(a)
+    pass
