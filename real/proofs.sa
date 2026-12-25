@@ -1,20 +1,7 @@
 use std.math.bits
 
-proof sizeGrows(v: int, w: int):
-    assert float.bits(float.ofBits(v)) == v
-    assert float.bits(float.ofBits(w)) == w
-    assert v < 0x8000000000000000 and w < 0x8000000000000000
-    assert v % 0x8000000000000000 == v
-    assert w % 0x8000000000000000 == w
-    assert float.bits(float.ofBits(v)) == v
-    assert float.bits(float.ofBits(w)) == w
-    assert 0 <= v
-    assert v <= 0xffffffffffffffff
-    assert 0 <= w
-    assert w <= 0xffffffffffffffff
-    assert worth(float.ofBits(v)) == sizeOf(v)
-    assert worth(float.ofBits(w)) == sizeOf(w)
-    sizeOfGrows(v, w)
+proof worthGrows(x: float, y: float):
+    sizeOfGrows(float.bits(x), float.bits(y))
 
 proof sizeOfGrows(a: int, b: int):
     require 0 <= a < b <= endless

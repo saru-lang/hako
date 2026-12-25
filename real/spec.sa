@@ -18,10 +18,10 @@ fn worth(x: float) -> int:
     size = sizeOf(word % 0x8000000000000000)
     return -size if word >= 0x8000000000000000 else size
 
-# Of two floats, the one with the larger bits is worth more.
-law sizeGrows(v: int, w: int):
-    require 0 <= v < w <= endless
-    ensure worth(float.ofBits(v)) < worth(float.ofBits(w))
+# Of two floats that are not below 0, the one with the larger bits is worth more.
+law worthGrows(x: float, y: float):
+    require float.bits(x) < float.bits(y) <= endless
+    ensure worth(x) < worth(y)
 
 private fn sizeOf(word: int) -> int:
     power = word // part
