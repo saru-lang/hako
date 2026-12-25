@@ -51,3 +51,4 @@ jobs:
           saru fmt --check .
           saru check .
           sh tests/sqlite.sh
+          sh tests/sql.sh
