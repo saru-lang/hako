@@ -123,21 +123,34 @@ private fn wholeOf(s: Bytes) -> Option[int]:
     n = strconv.number(digits)
     return Some(-n if s[0] == '-' else n)
 
-# The float nearest to a number as numberEnd finds it.
+# The float nearest to a number as numberEnd finds it. Digits behind the first 800
+# that count are taken for zeros.
 private fn nearest(s: Bytes) -> float:
     from = signEnd(s, 0)
     point = digitsEnd(s, from)
     part = digitsEnd(s, point + 1) if point < len(s) and s[point] == '.' else point
-    whole = strconv.number(s[from:point] + (s[point + 1:part] if part > point else ""))
-    power = powerAt(s, part) - (part - point - 1 if part > point else 0)
-    size = real.nearest(whole, power) if whole >= 0 else 0.0
+    digits = s[from:point] + (s[point + 1:part] if part > point else "")
+    kept = digits[zerosEnd(digits, 0):][:800]
+    behind = len(digits) - zerosEnd(digits, 0) - len(kept)
+    power = powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
+    size = 0.0 if kept == "" else real.nearest(kept, power)
     return -size if len(s) > 0 and s[0] == '-' else size
 
+private fn zerosEnd(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (end <= len(s) or end == i)
+    return zerosEnd(s, i + 1) if 0 <= i < len(s) and s[i] == '0' else i
+
+# The power of ten behind the e at i. One beyond 2 to the power of 48 gives 0 or an
+# infinite float in any case, and is taken for that.
 private fn powerAt(s: Bytes, i: int) -> int:
     if i < 0 or i >= len(s):
         return 0
     found = wholeOf(s[i + 1:])
-    return found.value if found is Some else 0
+    if found is None:
+        return 0
+    limit = 0x1000000000000
+    return limit if found.value > limit else -limit if found.value < -limit else found.value
 
 # From one kind to another
 

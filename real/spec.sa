@@ -3,6 +3,7 @@
 # follow the first digit of the number in base 2.
 
 use std.math.bits
+use std.strconv
 
 const endless = 0x7ff0000000000000  # the bits of the infinite float above 0
 private const part = 0x10000000000000
@@ -38,11 +39,15 @@ fn magnitude(n: int) -> r: int:
 fn isInfinite(x: float) -> bool:
     return float.bits(x) % 0x8000000000000000 == endless
 
-# The float nearest to n times 10 to a power, and of two that are equally near the
-# one whose last bit is 0. It is infinite if the number is beyond all floats.
-fn nearest(n: int, power: int) -> float:
-    require 0 <= n
-    if n == 0 or places(n) + power < -400:
+# The float nearest to the number that digits write, times 10 to a power, and of two
+# that are equally near the one whose last bit is 0. It is infinite if the number is
+# beyond all floats.
+fn nearest(digits: Bytes, power: int) -> float:
+    require 0 < len(digits) <= 800
+    return nearestTo(strconv.number(digits), power)
+
+private fn nearestTo(n: int, power: int) -> float:
+    if n <= 0 or places(n) + power < -400:
         return 0.0
     if places(n) + power > 400:
         return float.ofBits(endless)
