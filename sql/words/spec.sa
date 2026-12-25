@@ -1,0 +1,202 @@
+# The words that a command in SQL is made of, as SQLite reads them.
+
+use std.encoding.hex
+use std.strconv
+
+# Bare is a name or a keyword as it stands there, and Quoted a name within
+# quotes, which is never a keyword. Number has its digits as they stand there.
+# Parameter is a place for a value, such as ? or :name.
+type Word = Bare(text: Bytes)
+    | Quoted(text: Bytes)
+    | Text(value: Bytes)
+    | Blob(value: Bytes)
+    | Number(digits: Bytes)
+    | Parameter(name: Bytes)
+    | Sign(text: Bytes)
+
+# s[start:end] is what stands there.
+type Token(word: Word, start: int, end: int)
+
+type SyntaxError(at: int)
+
+# What stands between quotes, and where it ends behind them. A quote within it is
+# written twice.
+private type Held(text: Bytes, end: int)
+
+fn byteAt(s: Bytes, i: int) -> int:
+    return s[i] if 0 <= i < len(s) else 0
+
+fn isSpace(c: int) -> bool:
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 12
+
+fn isNameStart(c: int) -> bool:
+    return 'a' <= c <= 'z' or 'A' <= c <= 'Z' or c == '_' or c >= 0x80
+
+fn isNamePart(c: int) -> bool:
+    return isNameStart(c) or strconv.isDigit(c) or c == '$'
+
+fn isHexDigit(c: int) -> bool:
+    return strconv.isDigit(c) or 'a' <= c <= 'f' or 'A' <= c <= 'F'
+
+# Where the first word begins that stands at a place or behind it, after spaces
+# and comments.
+fn skipped(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure at <= end and (at > len(s) or end <= len(s))
+    if at < 0 or at >= len(s):
+        return at
+    if isSpace(s[at]):
+        return skipped(s, at + 1)
+    if s[at:at + 2] == "--":
+        return skipped(s, lineEnd(s, at + 2))
+    return skipped(s, commentEnd(s, at + 2)) if s[at:at + 2] == "/*" and at + 2 < len(s) else at
+
+private fn lineEnd(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure at <= end and (at > len(s) or end <= len(s))
+    return lineEnd(s, at + 1) if 0 <= at < len(s) and s[at] != '\n' else at
+
+# After the "*/" that ends a comment, or the end of s if nothing ends it.
+private fn commentEnd(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure at <= end and (at > len(s) or end <= len(s))
+    if at < 0 or at >= len(s):
+        return at
+    return at + 2 if s[at:at + 2] == "*/" else commentEnd(s, at + 1)
+
+# All words of a command, or where something stands that is none.
+fn read(s: Bytes) -> Result[List[Token], SyntaxError]:
+    return from(s, 0)
+
+# Each word stands behind the one before it.
+law inOrder(s: Bytes, i: int):
+    require read(s) is Ok and 0 <= i < len(read(s).value)
+    ensure 0 <= read(s).value[i].start < read(s).value[i].end <= len(s)
+    ensure i == 0 or read(s).value[i - 1].end <= read(s).value[i].start
+
+private fn from(s: Bytes, at: int) -> Result[List[Token], SyntaxError]:
+    decreases len(s) - at
+    start = skipped(s, at)
+    if start < 0 or start >= len(s):
+        return Ok([])
+    first = try wordAt(s, start)
+    rest = try from(s, first.end)
+    return Ok([first] + rest)
+
+# The word at a place, where neither a space nor a comment begins.
+private fn wordAt(s: Bytes, at: int) -> r: Result[Token, SyntaxError]:
+    require 0 <= at < len(s)
+    ensure r is Err or r.value.start == at < r.value.end <= len(s)
+    c = s[at]
+    next = byteAt(s, at + 1)
+    if c == '\'' or c == '"' or c == '`':
+        held = quoted(s, at + 1, c, "")
+        if held is None:
+            return Err(SyntaxError(at))
+        return Ok(
+            Token(
+                Text(held.value.text) if c == '\'' else Quoted(held.value.text), at, held.value.end
+            )
+        )
+    if c == '[':
+        held = bracketed(s, at + 1, "")
+        return Err(SyntaxError(at))
+            if held is None
+            else Ok(Token(Quoted(held.value.text), at, held.value.end))
+    if (c == 'x' or c == 'X') and next == '\'':
+        held = quoted(s, at + 2, '\'', "")
+        if held is None:
+            return Err(SyntaxError(at))
+        bytes = hex.decode(held.value.text)
+        return Err(SyntaxError(at))
+            if bytes is None
+            else Ok(Token(Blob(bytes.value), at, held.value.end))
+    if isNameStart(c):
+        return Ok(Token(Bare(s[at:nameEnd(s, at + 1)]), at, nameEnd(s, at + 1)))
+    if strconv.isDigit(c) or c == '.' and strconv.isDigit(next):
+        end = numberEnd(s, at)
+        # 12ab is neither a number nor a name.
+        if end <= at or isNamePart(byteAt(s, end)):
+            return Err(SyntaxError(at))
+        return Ok(Token(Number(s[at:end]), at, end))
+    if c == '?':
+        return Ok(Token(Parameter(s[at:digitsEnd(s, at + 1)]), at, digitsEnd(s, at + 1)))
+    if (c == ':' or c == '@' or c == '$') and isNamePart(next):
+        return Ok(Token(Parameter(s[at:nameEnd(s, at + 1)]), at, nameEnd(s, at + 1)))
+    if isPair(c, next) and at + 1 < len(s):
+        return Ok(Token(Sign(s[at:at + 2]), at, at + 2))
+    return Ok(Token(Sign([c]), at, at + 1)) if isAlone(c) else Err(SyntaxError(at))
+
+private fn quoted(s: Bytes, at: int, quote: int, done: Bytes) -> r: Option[Held]:
+    decreases len(s) - at
+    ensure r is None or at < r.value.end <= len(s)
+    if at < 0 or at >= len(s):
+        return None
+    if s[at] != quote:
+        return quoted(s, at + 1, quote, done + [s[at]])
+    if byteAt(s, at + 1) == quote and at + 1 < len(s):
+        return quoted(s, at + 2, quote, done + [quote])
+    return Some(Held(done, at + 1))
+
+# Names in the brackets of other databases, in which "]" cannot stand.
+private fn bracketed(s: Bytes, at: int, done: Bytes) -> r: Option[Held]:
+    decreases len(s) - at
+    ensure r is None or at < r.value.end <= len(s)
+    if at < 0 or at >= len(s):
+        return None
+    return Some(Held(done, at + 1)) if s[at] == ']' else bracketed(s, at + 1, done + [s[at]])
+
+private fn nameEnd(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure at <= end and (at > len(s) or end <= len(s))
+    return nameEnd(s, at + 1) if 0 <= at < len(s) and isNamePart(s[at]) else at
+
+# The end of a number such as 12, 1.5, .5, 1e-3 or 0x1f.
+private fn numberEnd(s: Bytes, at: int) -> end: int:
+    require 0 <= at < len(s) and (strconv.isDigit(s[at]) or s[at] == '.')
+    ensure at <= end <= len(s)
+    if s[at] == '0'
+            and (byteAt(s, at + 1) == 'x' or byteAt(s, at + 1) == 'X')
+            and isHexDigit(byteAt(s, at + 2)):
+        return hexEnd(s, at + 2)
+    whole = digitsEnd(s, at)
+    part = digitsEnd(s, whole + 1) if byteAt(s, whole) == '.' else whole
+    if byteAt(s, part) != 'e' and byteAt(s, part) != 'E':
+        return part
+    sign = part + (2 if byteAt(s, part + 1) == '+' or byteAt(s, part + 1) == '-' else 1)
+    return digitsEnd(s, sign) if strconv.isDigit(byteAt(s, sign)) else part
+
+private fn hexEnd(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure at <= end and (at > len(s) or end <= len(s))
+    return hexEnd(s, at + 1) if 0 <= at < len(s) and isHexDigit(s[at]) else at
+
+private fn digitsEnd(s: Bytes, at: int) -> end: int:
+    decreases len(s) - at
+    ensure at <= end and (at > len(s) or end <= len(s))
+    return digitsEnd(s, at + 1) if 0 <= at < len(s) and strconv.isDigit(s[at]) else at
+
+private fn isPair(a: int, b: int) -> bool:
+    return a == '|' and b == '|'
+        or a == '<' and (b == '=' or b == '>' or b == '<')
+        or a == '>' and (b == '=' or b == '>')
+        or a == '=' and b == '='
+        or a == '!' and b == '='
+
+private fn isAlone(c: int) -> bool:
+    return c == '+'
+        or c == '-'
+        or c == '*'
+        or c == '/'
+        or c == '%'
+        or c == '&'
+        or c == '|'
+        or c == '~'
+        or c == '<'
+        or c == '>'
+        or c == '='
+        or c == '('
+        or c == ')'
+        or c == ','
+        or c == '.'
+        or c == ';'
