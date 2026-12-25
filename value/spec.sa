@@ -1,0 +1,604 @@
+# What SQL does with single values: how it turns one kind into another, computes,
+# compares and matches, as SQLite does. NULL is a value like any other here.
+
+use real
+use record
+use std.math.bits
+use std.strconv
+use std.strings
+
+const least = -0x8000000000000000
+const most = 0x7fffffffffffffff
+
+# What a column or a CAST makes of the values given to it.
+type Affinity = Raw | Textual | Numeric | Whole | Floating
+
+# How text is compared: byte by byte, without the case of a to z, or without the
+# spaces at its end.
+type Collation = Binary | NoCase | RightTrim
+
+type Sum = Add | Subtract | Multiply | Divide | Remainder
+
+type Bits = And | Or | ShiftLeft | ShiftRight
+
+# Numbers within text
+
+# The number that a text begins with, behind spaces. It is an Integer if it is
+# written as one and fits, and Integer(0) if there is none. alone says that nothing
+# but spaces stands around it.
+type Leading(value: record.Value, alone: bool)
+
+# The two sides of a comparison as they are compared. Each has the affinity of
+# its column or CAST, or None for any other expression.
+type Sides(left: record.Value, right: record.Value)
+
+# The affinity that a type has by its name.
+fn affinityOf(kind: Bytes) -> Affinity:
+    name = strings.toUpper(kind)
+    if strings.contains(name, "INT"):
+        return Whole
+    if strings.contains(name, "CHAR")
+            or strings.contains(name, "CLOB")
+            or strings.contains(name, "TEXT"):
+        return Textual
+    if name == "" or strings.contains(name, "BLOB"):
+        return Raw
+    if strings.contains(name, "REAL")
+            or strings.contains(name, "FLOA")
+            or strings.contains(name, "DOUB"):
+        return Floating
+    return Numeric
+
+fn collationOf(name: Bytes) -> Option[Collation]:
+    upper = strings.toUpper(name)
+    if upper == "BINARY":
+        return Some(Binary)
+    if upper == "NOCASE":
+        return Some(NoCase)
+    return Some(RightTrim) if upper == "RTRIM" else None
+
+# A float as a value. SQL has no NaN and says NULL.
+fn realOf(x: float) -> record.Value:
+    return record.Null if float.isNan(x) else record.Real(x)
+
+fn truthOf(b: bool) -> record.Value:
+    return record.Integer(1 if b else 0)
+
+fn leading(s: Bytes) -> Leading:
+    from = spacesEnd(s, 0)
+    end = numberEnd(s, from)
+    if end == from:
+        return Leading(record.Integer(0), false)
+    found = s[from:end]
+    alone = spacesEnd(s, end) >= len(s)
+    whole = wholeOf(found)
+    if whole is Some and least <= whole.value <= most:
+        return Leading(record.Integer(whole.value), alone)
+    return Leading(record.Real(nearest(found)), alone)
+
+private fn spacesEnd(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (end <= len(s) or end == i)
+    if i < 0 or i >= len(s) or not isSpace(s[i]):
+        return i
+    return spacesEnd(s, i + 1)
+
+private fn isSpace(c: int) -> bool:
+    return c == 32 or 9 <= c <= 13
+
+# Where a number that begins at i ends, or i if none does. Digits have to stand
+# on one side of the point, and a power of ten needs digits too.
+private fn numberEnd(s: Bytes, i: int) -> end: int:
+    require 0 <= i <= len(s)
+    ensure i <= end <= len(s)
+    whole = signEnd(s, i)
+    point = digitsEnd(s, whole)
+    part = digitsEnd(s, point + 1) if point < len(s) and s[point] == '.' else point
+    if point == whole and part <= point + 1:
+        return i
+    if part < len(s) and (s[part] == 'e' or s[part] == 'E'):
+        power = signEnd(s, part + 1)
+        end = digitsEnd(s, power)
+        if end > power:
+            return end
+    return part
+
+private fn signEnd(s: Bytes, i: int) -> end: int:
+    ensure i <= end <= i + 1 and (end <= len(s) or end == i)
+    return i + 1 if 0 <= i < len(s) and (s[i] == '+' or s[i] == '-') else i
+
+private fn digitsEnd(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (end <= len(s) or end == i)
+    if i < 0 or i >= len(s) or not strconv.isDigit(s[i]):
+        return i
+    return digitsEnd(s, i + 1)
+
+# The whole number that a sign and digits write, or None if s has anything else.
+private fn wholeOf(s: Bytes) -> Option[int]:
+    from = signEnd(s, 0)
+    digits = s[from:]
+    if digits == "" or digitsEnd(digits, 0) != len(digits):
+        return None
+    n = strconv.number(digits)
+    return Some(-n if s[0] == '-' else n)
+
+# The float nearest to a number as numberEnd finds it.
+private fn nearest(s: Bytes) -> float:
+    from = signEnd(s, 0)
+    point = digitsEnd(s, from)
+    part = digitsEnd(s, point + 1) if point < len(s) and s[point] == '.' else point
+    whole = strconv.number(s[from:point] + (s[point + 1:part] if part > point else ""))
+    power = powerAt(s, part) - (part - point - 1 if part > point else 0)
+    size = real.nearest(whole, power) if whole >= 0 else 0.0
+    return -size if len(s) > 0 and s[0] == '-' else size
+
+private fn powerAt(s: Bytes, i: int) -> int:
+    if i < 0 or i >= len(s):
+        return 0
+    found = wholeOf(s[i + 1:])
+    return found.value if found is Some else 0
+
+# From one kind to another
+
+# Any value but NULL as text. A Real has up to 15 digits that count, and always a
+# point.
+fn textOf(v: record.Value) -> Bytes:
+    match v:
+        case Null:
+            return ""
+        case Integer(n):
+            return strconv.intText(n)
+        case Real(x):
+            return realText(x)
+        case Text(s):
+            return s
+        case Blob(s):
+            return s
+
+private fn realText(x: float) -> Bytes:
+    if real.isInfinite(x):
+        return "Inf" if real.worth(x) > 0 else "-Inf"
+    if real.worth(x) == 0:
+        return "0.0"
+    return ("-" if real.worth(x) < 0 else "") + sizeText(real.digitsOf(x, 15))
+
+private fn sizeText(found: real.Digits) -> Bytes:
+    digits = strconv.intText(found.digits)
+    power = found.power
+    if power < -4 or power >= 15:
+        size = strconv.intText(real.magnitude(power))
+        return digits[:1]
+            + "."
+            + ("0" if len(digits) <= 1 else digits[1:])
+            + ("e-" if power < 0 else "e+")
+            + ("0" + size if len(size) == 1 else size)
+    if power < 0:
+        return "0." + zeros(-power - 1) + digits
+    if len(digits) <= power + 1:
+        return digits + zeros(power + 1 - len(digits)) + ".0"
+    return digits[:power + 1] + "." + digits[power + 1:]
+
+private fn zeros(n: int) -> Bytes:
+    require 0 <= n <= 400
+    return ['0' for _ in range(n)]
+
+# A value as an Integer or a Real for computing. NULL stays NULL.
+fn numberOf(v: record.Value) -> record.Value:
+    match v:
+        case Null:
+            return record.Null
+        case Integer(n):
+            return v
+        case Real(x):
+            return v
+        case Text(s):
+            return leading(s).value
+        case Blob(s):
+            return leading(s).value
+
+# A value as a whole number, for what works on bits. Text counts up to the first
+# byte that is no digit, and what is too large becomes the nearest that fits.
+fn integerOf(v: record.Value) -> n: int:
+    ensure least <= n <= most
+    match v:
+        case Null:
+            return 0
+        case Integer(n):
+            return clamped(n)
+        case Real(x):
+            return truncated(x)
+        case Text(s):
+            return leadingWhole(s)
+        case Blob(s):
+            return leadingWhole(s)
+
+private fn clamped(n: int) -> int:
+    ensure least <= result <= most
+    return least if n < least else most if n > most else n
+
+# The float without what stands behind its point.
+private fn truncated(x: float) -> int:
+    ensure least <= result <= most
+    worth = real.worth(x)
+    return clamped(
+        -(-worth // real.worthOfWhole(1)) if worth < 0 else worth // real.worthOfWhole(1)
+    )
+
+private fn leadingWhole(s: Bytes) -> int:
+    ensure least <= result <= most
+    from = spacesEnd(s, 0)
+    n = wholeOf(s[from:digitsEnd(s, signEnd(s, from))])
+    return 0 if n is None else clamped(n.value)
+
+# What CAST gives.
+fn cast(v: record.Value, to: Affinity) -> record.Value:
+    if v is Null:
+        return v
+    match to:
+        case Raw:
+            return v if v is Blob else record.Blob(textOf(v))
+        case Textual:
+            return record.Text(textOf(v))
+        case Numeric:
+            return v if v is Integer or v is Real else shortened(numberOf(v))
+        case Whole:
+            return record.Integer(integerOf(v))
+        case Floating:
+            return floating(numberOf(v))
+
+# A Real that is a whole number below 2 to the power of 51 as an Integer.
+private fn shortened(v: record.Value) -> record.Value:
+    match v:
+        case Real(x):
+            n = truncated(x)
+            if real.worth(x) == real.worthOfWhole(n) and -0x8000000000000 <= n < 0x8000000000000:
+                return record.Integer(n)
+            return v
+        case _:
+            return v
+
+private fn floating(v: record.Value) -> record.Value:
+    match v:
+        case Integer(n):
+            return record.Real(float(clamped(n)))
+        case _:
+            return v
+
+# What a column keeps of a value: it becomes the kind that the column prefers if
+# that loses nothing.
+fn kept(v: record.Value, by: Affinity) -> record.Value:
+    match by:
+        case Raw:
+            return v
+        case Textual:
+            return record.Text(textOf(v)) if v is Integer or v is Real else v
+        case Numeric:
+            return shortened(asNumber(v))
+        case Whole:
+            return shortened(asNumber(v))
+        case Floating:
+            return floating(asNumber(v))
+
+# Text that is a number and nothing else becomes that number.
+private fn asNumber(v: record.Value) -> record.Value:
+    match v:
+        case Text(s):
+            found = leading(s)
+            return found.value if found.alone else v
+        case _:
+            return v
+
+# Order
+
+# Below 0 if a comes before b, 0 if they are equal, and above 0 otherwise. NULL
+# comes first, then numbers by what they are worth, then text, and then blobs.
+fn compare(a: record.Value, b: record.Value, by: Collation) -> int:
+    ensure -1 <= result <= 1
+    if rank(a) != rank(b):
+        return -1 if rank(a) < rank(b) else 1
+    match a:
+        case Null:
+            return 0
+        case Integer(n):
+            return order(worth(a), worth(b))
+        case Real(x):
+            return order(worth(a), worth(b))
+        case Text(s):
+            return orderOfBytes(folded(s, by), folded(bytesOf(b), by), 0)
+        case Blob(s):
+            return orderOfBytes(s, bytesOf(b), 0)
+
+law compareTurned(a: record.Value, b: record.Value, by: Collation):
+    ensure compare(a, b, by) == -compare(b, a, by)
+
+law compareGoesOn(a: record.Value, b: record.Value, c: record.Value, by: Collation):
+    require compare(a, b, by) <= 0 and compare(b, c, by) <= 0
+    ensure compare(a, c, by) <= 0
+    ensure compare(a, b, by) == 0 and compare(b, c, by) == 0 or compare(a, c, by) < 0
+
+private fn rank(v: record.Value) -> int:
+    match v:
+        case Null:
+            return 0
+        case Integer(_):
+            return 1
+        case Real(_):
+            return 1
+        case Text(_):
+            return 2
+        case Blob(_):
+            return 3
+
+private fn order(x: int, y: int) -> int:
+    return -1 if x < y else 1 if x > y else 0
+
+private fn worth(v: record.Value) -> int:
+    match v:
+        case Integer(n):
+            return real.worthOfWhole(n)
+        case Real(x):
+            return real.worth(x)
+        case _:
+            return 0
+
+private fn orderOfBytes(a: Bytes, b: Bytes, i: int) -> int:
+    decreases len(a) - i
+    ensure -1 <= result <= 1
+    require 0 <= i <= len(a) and i <= len(b)
+    if i < 0 or i >= len(a) or i >= len(b):
+        return order(len(a), len(b))
+    if a[i] != b[i]:
+        return order(a[i], b[i])
+    return orderOfBytes(a, b, i + 1)
+
+# What of a text counts when it is compared.
+private fn folded(s: Bytes, by: Collation) -> Bytes:
+    match by:
+        case Binary:
+            return s
+        case NoCase:
+            return strings.toLower(s)
+        case RightTrim:
+            return strings.trimRight(s, " ")
+
+private fn bytesOf(v: record.Value) -> Bytes:
+    match v:
+        case Text(s):
+            return s
+        case Blob(s):
+            return s
+        case _:
+            return ""
+
+fn sides(a: record.Value, ofA: Option[Affinity], b: record.Value, ofB: Option[Affinity]) -> Sides:
+    if isNumeric(ofA) or isNumeric(ofB):
+        return Sides(asNumber(a), asNumber(b))
+    if ofA == Some(Textual) and ofB is None or ofA is None and ofB == Some(Textual):
+        return Sides(kept(a, Textual), kept(b, Textual))
+    return Sides(a, b)
+
+private fn isNumeric(by: Option[Affinity]) -> bool:
+    return by == Some(Numeric) or by == Some(Whole) or by == Some(Floating)
+
+# Computing
+
+# Whether a value counts as true, or None for NULL.
+fn truth(v: record.Value) -> Option[bool]:
+    match numberOf(v):
+        case Integer(n):
+            return Some(n != 0)
+        case Real(x):
+            return Some(real.worth(x) != 0)
+        case _:
+            return None
+
+# NULL makes NULL, and so does dividing by zero. What is too large for an Integer
+# is computed as a Real.
+fn compute(how: Sum, a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    x = numberOf(a)
+    y = numberOf(b)
+    if how is Remainder:
+        by = integerOf(b)
+        if by == 0:
+            return record.Null
+        left = cutRemainder(integerOf(a), by)
+        return record.Integer(left) if x is Integer and y is Integer else record.Real(float(left))
+    if x is Integer and y is Integer:
+        n = wholeResult(how, integerOf(x), integerOf(y))
+        if n is None:
+            return record.Null
+        if least <= n.value <= most:
+            return record.Integer(n.value)
+    return realResult(how, floatOf(x), floatOf(y))
+
+private fn cutRemainder(x: int, y: int) -> n: int:
+    require y != 0 and least <= x <= most
+    ensure least <= n <= most
+    size = real.magnitude(x) % real.magnitude(y)
+    return -size if x < 0 else size
+
+private fn wholeResult(how: Sum, x: int, y: int) -> Option[int]:
+    match how:
+        case Add:
+            return Some(x + y)
+        case Subtract:
+            return Some(x - y)
+        case Multiply:
+            return Some(x * y)
+        case Divide:
+            return None if y == 0 else Some(cutQuotient(x, y))
+        case Remainder:
+            return None if y == 0 else Some(cutRemainder(x, y))
+
+# The quotient without what stands behind its point, and what is left with it,
+# which has the sign of x.
+private fn cutQuotient(x: int, y: int) -> int:
+    require y != 0
+    size = real.magnitude(x) // real.magnitude(y)
+    return size if (x < 0) == (y < 0) else -size
+
+private fn realResult(how: Sum, x: float, y: float) -> record.Value:
+    match how:
+        case Add:
+            return realOf(x + y)
+        case Subtract:
+            return realOf(x - y)
+        case Multiply:
+            return realOf(x * y)
+        case Divide:
+            return record.Null if real.worth(y) == 0 else realOf(x / y)
+        case Remainder:
+            return record.Null
+
+# A value as a float. NULL is 0.0 here.
+fn floatOf(v: record.Value) -> float:
+    match numberOf(v):
+        case Integer(n):
+            return float(clamped(n))
+        case Real(x):
+            return x
+        case _:
+            return 0.0
+
+fn negated(v: record.Value) -> record.Value:
+    if v is Null:
+        return v
+    match numberOf(v):
+        case Integer(n):
+            return record.Integer(-n) if n > least else record.Real(-float(least))
+        case Real(x):
+            return record.Real(-x)
+        case _:
+            return record.Null
+
+fn inverted(v: record.Value) -> record.Value:
+    return v if v is Null else record.Integer(-integerOf(v) - 1)
+
+# Works on the 64 bits of whole numbers. To shift by less than 0 is to shift the
+# other way, and what is shifted out is lost.
+fn onBits(how: Bits, a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    x = integerOf(a)
+    y = integerOf(b)
+    match how:
+        case And:
+            return record.Integer(signed(unsigned(x) & unsigned(y)))
+        case Or:
+            return record.Integer(signed(unsigned(x) | unsigned(y)))
+        case ShiftLeft:
+            return record.Integer(shifted(x, y))
+        case ShiftRight:
+            return record.Integer(shifted(x, -y))
+
+private fn signed(x: int) -> int:
+    return x - 0x10000000000000000 if x >= 0x8000000000000000 else x
+
+private fn unsigned(x: int) -> int:
+    return x % 0x10000000000000000
+
+private fn shifted(x: int, by: int) -> int:
+    if by >= 64:
+        return 0
+    if by >= 0:
+        return signed(unsigned(x * bits.two(by)))
+    return x // bits.two(-by) if by > -64 else -1 if x < 0 else 0
+
+# One text behind the other.
+fn joined(a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    return record.Text(textOf(a) + textOf(b))
+
+# Patterns
+
+# Where the character that begins at i ends, for text in UTF-8.
+fn charEnd(s: Bytes, i: int) -> end: int:
+    ensure i < end and (end <= len(s) or end == i + 1)
+    require 0 <= i < len(s)
+    if i < 0 or i >= len(s):
+        return i + 1
+    return restEnd(s, i + 1) if s[i] >= 0xc0 else i + 1
+
+private fn restEnd(s: Bytes, i: int) -> end: int:
+    decreases len(s) - i
+    ensure i <= end and (end <= len(s) or end == i)
+    return restEnd(s, i + 1) if 0 <= i < len(s) and 0x80 <= s[i] < 0xc0 else i
+
+# Whether LIKE finds that all of s from i on fits a pattern from p on. % stands
+# for any text, _ for one character, and the character escape, if it is not "",
+# makes the next one stand for itself. The case of a to z does not count.
+fn isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
+    decreases len(pattern) - p, len(s) - i
+    require 0 <= p <= len(pattern) and 0 <= i <= len(s)
+    if p < 0 or p >= len(pattern) or i > len(s):
+        return i == len(s)
+    end = charEnd(pattern, p)
+    part = pattern[p:end]
+    if part == escape:
+        if end == len(pattern) or i == len(s):
+            return false
+        to = charEnd(pattern, end)
+        return isSameChar(pattern[end:to], s[i:charEnd(s, i)])
+            and isLike(pattern, to, s, charEnd(s, i), escape)
+    if part == "%":
+        return isLike(pattern, end, s, i, escape)
+            or i < len(s) and isLike(pattern, p, s, charEnd(s, i), escape)
+    if i == len(s):
+        return false
+    return (part == "_" or isSameChar(part, s[i:charEnd(s, i)]))
+        and isLike(pattern, end, s, charEnd(s, i), escape)
+
+private fn isSameChar(a: Bytes, b: Bytes) -> bool:
+    return strings.toLower(a) == strings.toLower(b)
+
+# The same for GLOB, where * stands for any text, ? for one character, and [...]
+# for one of those in the brackets, or none of them behind ^.
+fn isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
+    decreases len(pattern) - p, len(s) - i
+    require 0 <= p <= len(pattern) and 0 <= i <= len(s)
+    if p < 0 or p >= len(pattern) or i > len(s):
+        return i == len(s)
+    end = charEnd(pattern, p)
+    if pattern[p] == '*':
+        return isGlob(pattern, end, s, i) or i < len(s) and isGlob(pattern, p, s, charEnd(s, i))
+    if i == len(s):
+        return false
+    next = charEnd(s, i)
+    if pattern[p] == '?':
+        return isGlob(pattern, end, s, next)
+    if pattern[p] == '[':
+        except_ = end < len(pattern) and pattern[end] == '^'
+        from = end + 1 if except_ else end
+        close = setEnd(pattern, from + 1)
+        if close is None:
+            return false
+        return isAmong(pattern[from:close.value], 0, s[i:next]) != except_
+            and isGlob(pattern, close.value + 1, s, next)
+    return pattern[p:end] == s[i:next] and isGlob(pattern, end, s, next)
+
+# The place of the ] that ends a set. One right at its beginning is part of it,
+# so the search starts behind that place.
+private fn setEnd(pattern: Bytes, p: int) -> end: Option[int]:
+    decreases len(pattern) - p
+    ensure end is None or p <= end.value < len(pattern)
+    if p < 0 or p >= len(pattern):
+        return None
+    return Some(p) if pattern[p] == ']' else setEnd(pattern, p + 1)
+
+# Whether a set has a character, by itself or in a range such as a-z.
+private fn isAmong(set_: Bytes, p: int, char: Bytes) -> bool:
+    decreases len(set_) - p
+    require 0 <= p <= len(set_)
+    if p < 0 or p >= len(set_):
+        return false
+    end = charEnd(set_, p)
+    if end + 1 < len(set_) and set_[end] == '-':
+        to = charEnd(set_, end + 1)
+        return orderOfBytes(set_[p:end], char, 0) <= 0
+                and orderOfBytes(char, set_[end + 1:to], 0) <= 0
+            or isAmong(set_, to, char)
+    return set_[p:end] == char or isAmong(set_, end, char)
