@@ -1,0 +1,2212 @@
+use eval
+use order
+use record
+use schema
+use sql
+use std.strings
+use table
+use totals
+use tree
+use value
+
+impl answer(f: tree.File, q: sql.Query) -> Result[List[List[record.Value]], Problem]:
+    found = source(q)
+    match take found:
+        case Err(why):
+            proof:
+                assert answer(f, q) == Err(why)
+            return Err(why)
+        case Ok(from):
+            proof:
+                sourceFrom = from
+            match take from:
+                case None:
+                    p = plan(q, [])
+                    match take p:
+                        case Err(why):
+                            proof:
+                                assert answer(f, q) == Err(why)
+                            return Err(why)
+                        case Ok(plan_):
+                            proof:
+                                assert answer(f, q) == run(plan_, [[]])
+                            return run(plan_, [[]])
+                case Some(src):
+                    name = src.name.clone()
+                    called = src.called.clone()
+                    proof:
+                        assert sourceFrom == Some(src)
+                        assert name == sourceFrom.value.name
+                        assert called == sourceFrom.value.called
+                    objects = schema.objects(f)
+                    match take objects:
+                        case Err(why):
+                            proof:
+                                assert answer(f, q) == Err(BadFile(why))
+                            return Err(BadFile(why))
+                        case Ok(objs):
+                            t = table.named(objs, name)
+                            match take t:
+                                case Err(why):
+                                    if why is Missing:
+                                        proof:
+                                            assert answer(f, q) == Err(NoTable(name))
+                                        return Err(NoTable(name))
+                                    proof:
+                                        assert answer(f, q) == Err(BadTable(name, why))
+                                    return Err(BadTable(name, why))
+                                case Ok(tab):
+                                    p = plan(q, table.names(tab, called))
+                                    match take p:
+                                        case Err(why):
+                                            proof:
+                                                assert answer(f, q) == Err(why)
+                                            return Err(why)
+                                        case Ok(plan_):
+                                            rows = table.rows(f, tab)
+                                            match take rows:
+                                                case Err(why):
+                                                    proof:
+                                                        assert answer(f, q) == Err(BadFile(why))
+                                                    return Err(BadFile(why))
+                                                case Ok(rs):
+                                                    proof:
+                                                        assert answer(f, q) == run(plan_, rs)
+                                                    return run(plan_, rs)
+
+impl source(q: sql.Query) -> Result[Option[Named], Problem]:
+    if len(q.more) > 0:
+        proof:
+            assert source(q) == Err(NotYet)
+        return Err(NotYet)
+    match q.first:
+        case Select(_, _, from, _, _, _):
+            if len(from) == 0:
+                proof:
+                    assert source(q) == Ok(None)
+                return Ok(None)
+            if len(from) > 1:
+                proof:
+                    assert source(q) == Err(NotYet)
+                return Err(NotYet)
+            match from[0].from:
+                case Table(name):
+                    n = name.clone()
+                    mut c = n.clone()
+                    if from[0].name is Some:
+                        c = from[0].name.value.clone()
+                    proof:
+                        assert n == name
+                        assert c == (name if from[0].name is None else from[0].name.value)
+                        assert source(q)
+                            == Ok(
+                                Some(
+                                    Named(
+                                        name, name if from[0].name is None else from[0].name.value
+                                    )
+                                )
+                            )
+                    return Ok(Some(Named(n, c)))
+                case Below(_):
+                    proof:
+                        assert source(q) == Err(NotYet)
+                    return Err(NotYet)
+        case Values(_):
+            proof:
+                assert source(q) == Err(NotYet)
+            return Err(NotYet)
+
+impl plan(q: sql.Query, columns: List[eval.Column]) -> Result[Plan, Problem]:
+    match q.first:
+        case Values(_):
+            proof:
+                assert plan(q, columns) == Err(NotYet)
+            return Err(NotYet)
+        case Select(distinct, items, _, where, groupBy, having):
+            mut aliases: List[eval.Alias] = []
+            aliases.reserve(len(items))
+            for i in range(len(items)):
+                invariant 0 <= i and i <= len(items)
+                invariant aliases == [named(items[k]) for k in range(i) if isNamed(items[k])]
+                if isNamed(items[i]):
+                    aliases.push(named(items[i]))
+            proof:
+                assert aliases == [named(i) for i in items if isNamed(i)]
+            shown = allShown(items, columns, 0)
+            match take shown:
+                case Err(why):
+                    proof:
+                        assert plan(q, columns) == Err(why)
+                    return Err(why)
+                case Ok(shownList):
+                    test = maybe(where.clone(), eval.Scope(columns.clone(), aliases.clone(), false))
+                    match take test:
+                        case Err(why):
+                            proof:
+                                assert plan(q, columns) == Err(why)
+                            return Err(why)
+                        case Ok(testExpr):
+                            groups = sortings(
+                                groupBy,
+                                shownList,
+                                eval.Scope(columns.clone(), aliases.clone(), false),
+                                false,
+                                0
+                            )
+                            match take groups:
+                                case Err(why):
+                                    proof:
+                                        assert plan(q, columns) == Err(why)
+                                    return Err(why)
+                                case Ok(groupList):
+                                    mut hasMany = false
+                                    for gi in range(len(groupList)):
+                                        invariant 0 <= gi and gi <= len(groupList)
+                                        invariant hasMany
+                                            == any(
+                                                len(eval.many(groupList[k].expr)) > 0
+                                                for k in range(gi)
+                                            )
+                                        if len(eval.many(groupList[gi].expr)) > 0:
+                                            hasMany = true
+                                        proof:
+                                            assert hasMany
+                                                == any(
+                                                    len(eval.many(groupList[k].expr)) > 0
+                                                    for k in range(gi + 1)
+                                                )
+                                    proof:
+                                        assert hasMany
+                                            == any(len(eval.many(g.expr)) > 0 for g in groupList)
+                                    if hasMany:
+                                        proof:
+                                            assert plan(q, columns)
+                                                == Err(BadExpression(eval.Misplaced("GROUP BY")))
+                                        return Err(BadExpression(eval.Misplaced("GROUP BY")))
+                                    manyShown = manyOf(shownList, [], None)
+                                    grouped = len(groupList) > 0 or len(manyShown) > 0
+                                    if having is Some and not grouped:
+                                        proof:
+                                            assert plan(q, columns) == Err(NoGroups)
+                                        return Err(NoGroups)
+                                    all_ = eval.Scope(columns.clone(), aliases.clone(), grouped)
+                                    filter = maybe(having.clone(), all_)
+                                    match take filter:
+                                        case Err(why):
+                                            proof:
+                                                assert plan(q, columns) == Err(why)
+                                            return Err(why)
+                                        case Ok(filterExpr):
+                                            order_ = sortingsOf(q.orderBy.clone(), shownList, all_)
+                                            match take order_:
+                                                case Err(why):
+                                                    proof:
+                                                        assert plan(q, columns) == Err(why)
+                                                    return Err(why)
+                                                case Ok(orderList):
+                                                    limit = count(q.limit.clone())
+                                                    match take limit:
+                                                        case Err(why):
+                                                            proof:
+                                                                assert plan(q, columns) == Err(why)
+                                                            return Err(why)
+                                                        case Ok(limitOpt):
+                                                            offset = count(q.offset.clone())
+                                                            match take offset:
+                                                                case Err(why):
+                                                                    proof:
+                                                                        assert plan(q, columns)
+                                                                            == Err(why)
+                                                                    return Err(why)
+                                                                case Ok(offsetOpt):
+                                                                    mut lim: Option[int] = None
+                                                                    if limitOpt is Some:
+                                                                        if limitOpt.value >= 0:
+                                                                            lim = Some(
+                                                                                limitOpt.value
+                                                                            )
+                                                                    mut off = 0
+                                                                    if offsetOpt is Some:
+                                                                        if offsetOpt.value >= 0:
+                                                                            off = offsetOpt.value
+                                                                    proof:
+                                                                        assert lim
+                                                                            == (
+                                                                                None
+                                                                                    if limitOpt is None
+                                                                                        or limitOpt.value
+                                                                                            < 0
+                                                                                    else limitOpt
+                                                                            )
+                                                                        assert off
+                                                                            == (
+                                                                                0
+                                                                                    if offsetOpt is None
+                                                                                        or offsetOpt.value
+                                                                                            < 0
+                                                                                    else offsetOpt.value
+                                                                            )
+                                                                        assert plan(q, columns)
+                                                                            == Ok(
+                                                                                Plan(
+                                                                                    len(columns),
+                                                                                    shownList,
+                                                                                    testExpr,
+                                                                                    grouped,
+                                                                                    groupList,
+                                                                                    filterExpr,
+                                                                                    orderList,
+                                                                                    distinct,
+                                                                                    lim,
+                                                                                    off
+                                                                                )
+                                                                            )
+                                                                    return Ok(
+                                                                        Plan(
+                                                                            len(columns),
+                                                                            shownList,
+                                                                            testExpr,
+                                                                            grouped,
+                                                                            groupList,
+                                                                            filterExpr,
+                                                                            orderList,
+                                                                            distinct,
+                                                                            lim,
+                                                                            off
+                                                                        )
+                                                                    )
+
+impl named(i: sql.Shown) -> eval.Alias:
+    match i:
+        case Item(e, name):
+            if name is Some:
+                proof:
+                    assert named(i) == eval.Alias(name.value, e)
+                return eval.Alias(name.value.clone(), e.clone())
+            proof:
+                assert named(i) == eval.Alias("", e)
+            return eval.Alias("", e.clone())
+        case _:
+            proof:
+                assert named(i) == eval.Alias("", sql.Null)
+            return eval.Alias("", sql.Null)
+
+impl allShown(
+    items: List[sql.Shown], columns: List[eval.Column], i: int
+) -> Result[List[Shown], Problem]:
+    if i < 0 or i >= len(items):
+        proof:
+            assert allShown(items, columns, i) == Ok([])
+        return Ok([])
+    mut out: List[Shown] = []
+    mut at = i
+    while at < len(items):
+        invariant i <= at and at <= len(items)
+        invariant allShown(items, columns, at) is Err
+                and allShown(items, columns, i) == allShown(items, columns, at)
+            or allShown(items, columns, at) is Ok
+                and allShown(items, columns, i) == Ok(out + allShown(items, columns, at).value)
+        decreases len(items) - at
+        here = shownOf(items[at], columns)
+        match take here:
+            case Err(why):
+                proof:
+                    assert shownOf(items[at], columns) == Err(why)
+                    assert allShown(items, columns, at) == Err(why)
+                    assert allShown(items, columns, i) == Err(why)
+                return Err(why)
+            case Ok(h):
+                proof:
+                    before = out
+                    rest = allShown(items, columns, at + 1)
+                    assert shownOf(items[at], columns) == Ok(h)
+                    if allShown(items, columns, at + 1) is Err:
+                        assert allShown(items, columns, at) == allShown(items, columns, at + 1)
+                    else:
+                        assert allShown(items, columns, at)
+                            == Ok(h + allShown(items, columns, at + 1).value)
+                out.append(h)
+                proof:
+                    assert out == before + h
+                    if allShown(items, columns, at + 1) is Err:
+                        assert allShown(items, columns, at) is Err
+                        assert allShown(items, columns, i) == allShown(items, columns, at + 1)
+                    else:
+                        assert allShown(items, columns, at) is Ok
+                        assert allShown(items, columns, i)
+                            == Ok(before + allShown(items, columns, at).value)
+                        assert before + allShown(items, columns, at).value
+                            == before + (h + allShown(items, columns, at + 1).value)
+                        assert before + (h + allShown(items, columns, at + 1).value)
+                            == (before + h) + allShown(items, columns, at + 1).value
+                        assert allShown(items, columns, i)
+                            == Ok(out + allShown(items, columns, at + 1).value)
+                at += 1
+    proof:
+        assert allShown(items, columns, at) == Ok([])
+        assert allShown(items, columns, i) == Ok(out)
+    return Ok(out)
+
+impl shownOf(i: sql.Shown, columns: List[eval.Column]) -> Result[List[Shown], Problem]:
+    match i:
+        case Everything:
+            if len(columns) == 0:
+                proof:
+                    assert shownOf(i, columns) == Err(NothingToShow)
+                return Err(NothingToShow)
+            proof:
+                assert shownOf(i, columns) == Ok(those(columns, None))
+            return Ok(those(columns, None))
+        case AllOf(name):
+            found = those(columns, Some(name.clone()))
+            if len(found) == 0:
+                proof:
+                    assert shownOf(i, columns) == Err(NoTable(name))
+                return Err(NoTable(name.clone()))
+            proof:
+                assert shownOf(i, columns) == Ok(found)
+            return Ok(found)
+        case Item(e, name):
+            b = bound(e, eval.Scope(columns.clone(), [], true))
+            match take b:
+                case Err(why):
+                    proof:
+                        assert shownOf(i, columns) == Err(why)
+                    return Err(why)
+                case Ok(bound_):
+                    nm = name.clone()
+                    proof:
+                        assert nm == name
+                        assert shownOf(i, columns) == Ok([Shown(bound_, name)])
+                    return Ok([Shown(bound_, nm)])
+
+impl those(columns: List[eval.Column], of: Option[Bytes]) -> List[Shown]:
+    mut out: List[Shown] = []
+    out.reserve(len(columns))
+    for i in range(len(columns)):
+        invariant 0 <= i and i <= len(columns)
+        invariant out
+            == [
+                Shown(eval.Bound(eval.At(k), columns[k].shape), None)
+                for k in range(i)
+                if not columns[k].hidden
+                    and (of is None or strings.equalFold(columns[k].table, of.value))
+            ]
+        if not columns[i].hidden:
+            if of is None or strings.equalFold(columns[i].table, of.value):
+                out.push(Shown(eval.Bound(eval.At(i), columns[i].shape.clone()), None))
+                proof:
+                    assert out
+                        == [
+                            Shown(eval.Bound(eval.At(k), columns[k].shape), None)
+                            for k in range(i + 1)
+                            if not columns[k].hidden
+                                and (of is None or strings.equalFold(columns[k].table, of.value))
+                        ]
+    proof:
+        assert out
+            == [
+                Shown(eval.Bound(eval.At(i), columns[i].shape), None)
+                for i in range(len(columns))
+                if not columns[i].hidden
+                    and (of is None or strings.equalFold(columns[i].table, of.value))
+            ]
+    return out
+
+impl maybe(e: Option[sql.Expr], scope: eval.Scope) -> Result[Option[eval.Expr], Problem]:
+    if e is None:
+        proof:
+            assert maybe(e, scope) == Ok(None)
+        return Ok(None)
+    b = bound(e.value, scope)
+    match take b:
+        case Err(why):
+            proof:
+                assert maybe(e, scope) == Err(why)
+            return Err(why)
+        case Ok(bound_):
+            proof:
+                givenBound = bound_
+            mut bnd = bound_
+            expr = bnd.expr.replace(eval.Given(record.Null))
+            proof:
+                assert expr == givenBound.expr
+                assert maybe(e, scope) == Ok(Some(givenBound.expr))
+            return Ok(Some(expr))
+
+impl sortings(
+    terms: List[sql.Expr], shown: List[Shown], scope: eval.Scope, ordering: bool, i: int
+) -> Result[List[Sorting], Problem]:
+    if i < 0 or i >= len(terms):
+        proof:
+            assert sortings(terms, shown, scope, ordering, i) == Ok([])
+        return Ok([])
+    mut out: List[Sorting] = []
+    mut at = i
+    while at < len(terms):
+        invariant i <= at and at <= len(terms)
+        invariant sortings(terms, shown, scope, ordering, at) is Err
+                and sortings(terms, shown, scope, ordering, i)
+                    == sortings(terms, shown, scope, ordering, at)
+            or sortings(terms, shown, scope, ordering, at) is Ok
+                and sortings(terms, shown, scope, ordering, i)
+                    == Ok(out + sortings(terms, shown, scope, ordering, at).value)
+        decreases len(terms) - at
+        b = term(terms[at], shown, scope, ordering, at + 1)
+        match take b:
+            case Err(why):
+                proof:
+                    assert term(terms[at], shown, scope, ordering, at + 1) == Err(why)
+                    assert sortings(terms, shown, scope, ordering, at) == Err(why)
+                    assert sortings(terms, shown, scope, ordering, i) == Err(why)
+                return Err(why)
+            case Ok(bound_):
+                proof:
+                    before = out
+                    givenBound = bound_
+                    rest = sortings(terms, shown, scope, ordering, at + 1)
+                mut bnd = bound_
+                expr = bnd.expr.replace(eval.Given(record.Null))
+                mut by = value.Binary
+                if bnd.shape.by is Some:
+                    by = bnd.shape.by.value.how
+                proof:
+                    assert expr == givenBound.expr
+                    assert by
+                        == (
+                            value.Binary
+                                if givenBound.shape.by is None
+                                else givenBound.shape.by.value.how
+                        )
+                    if sortings(terms, shown, scope, ordering, at + 1) is Err:
+                        assert sortings(terms, shown, scope, ordering, at)
+                            == sortings(terms, shown, scope, ordering, at + 1)
+                    else:
+                        assert sortings(terms, shown, scope, ordering, at)
+                            == Ok(
+                                [
+                                    Sorting(
+                                        givenBound.expr,
+                                        order.How(
+                                            value.Binary
+                                                if givenBound.shape.by is None
+                                                else givenBound.shape.by.value.how,
+                                            false
+                                        )
+                                    )
+                                ]
+                                    + sortings(terms, shown, scope, ordering, at + 1).value
+                            )
+                out.push(Sorting(expr, order.How(by, false)))
+                proof:
+                    assert out == before + [Sorting(expr, order.How(by, false))]
+                    if sortings(terms, shown, scope, ordering, at + 1) is Err:
+                        assert sortings(terms, shown, scope, ordering, at) is Err
+                        assert sortings(terms, shown, scope, ordering, i)
+                            == sortings(terms, shown, scope, ordering, at + 1)
+                    else:
+                        assert sortings(terms, shown, scope, ordering, at) is Ok
+                        assert sortings(terms, shown, scope, ordering, i)
+                            == Ok(before + sortings(terms, shown, scope, ordering, at).value)
+                        assert before + sortings(terms, shown, scope, ordering, at).value
+                            == before
+                                + (
+                                    [Sorting(expr, order.How(by, false))]
+                                        + sortings(terms, shown, scope, ordering, at + 1).value
+                                )
+                        assert before
+                                + (
+                                    [Sorting(expr, order.How(by, false))]
+                                        + sortings(terms, shown, scope, ordering, at + 1).value
+                                )
+                            == (before + [Sorting(expr, order.How(by, false))])
+                                + sortings(terms, shown, scope, ordering, at + 1).value
+                        assert sortings(terms, shown, scope, ordering, i)
+                            == Ok(out + sortings(terms, shown, scope, ordering, at + 1).value)
+                at += 1
+    proof:
+        assert sortings(terms, shown, scope, ordering, at) == Ok([])
+        assert sortings(terms, shown, scope, ordering, i) == Ok(out)
+    return Ok(out)
+
+impl term(
+    e: sql.Expr, shown: List[Shown], scope: eval.Scope, ordering: bool, at: int
+) -> Result[eval.Bound, Problem]:
+    decreases size(e)
+    match e:
+        case Collate(a, name):
+            by = value.collationOf(name)
+            if by is None:
+                proof:
+                    assert term(e, shown, scope, ordering, at)
+                        == Err(BadExpression(eval.NoCollation(name)))
+                return Err(BadExpression(eval.NoCollation(name.clone())))
+            b = term(a, shown, scope, ordering, at)
+            match take b:
+                case Err(why):
+                    proof:
+                        assert term(e, shown, scope, ordering, at) == Err(why)
+                    return Err(why)
+                case Ok(bound_):
+                    proof:
+                        givenBound = bound_
+                    aff = bound_.shape.affinity
+                    mut bnd = bound_
+                    expr = bnd.expr.replace(eval.Given(record.Null))
+                    shape = eval.Shape(aff, Some(eval.By(by.value, true)))
+                    proof:
+                        assert expr == givenBound.expr
+                        assert aff == givenBound.shape.affinity
+                        assert shape
+                            == eval.Shape(givenBound.shape.affinity, Some(eval.By(by.value, true)))
+                        assert term(e, shown, scope, ordering, at)
+                            == Ok(eval.Bound(givenBound.expr, shape))
+                    return Ok(eval.Bound(expr, shape))
+        case _:
+            n = placeOf(e)
+            if n is Some:
+                if n.value < 1 or n.value > len(shown):
+                    proof:
+                        assert term(e, shown, scope, ordering, at) == Err(NoPlace(at))
+                    return Err(NoPlace(at))
+                proof:
+                    assert term(e, shown, scope, ordering, at) == Ok(shown[n.value - 1].bound)
+                return Ok(shown[n.value - 1].bound.clone())
+            name = nameOf(e)
+            if ordering and name is Some:
+                i = shownAt(shown, name.value, 0)
+                if 0 <= i and i < len(shown):
+                    proof:
+                        assert term(e, shown, scope, ordering, at) == Ok(shown[i].bound)
+                    return Ok(shown[i].bound.clone())
+            proof:
+                assert term(e, shown, scope, ordering, at) == bound(e, scope)
+            return bound(e, scope)
+
+impl nameOf(e: sql.Expr) -> Option[Bytes]:
+    match e:
+        case Column(table_, name):
+            if table_ == "":
+                proof:
+                    assert nameOf(e) == Some(name)
+                return Some(name.clone())
+            proof:
+                assert nameOf(e) is None
+            return None
+        case _:
+            proof:
+                assert nameOf(e) is None
+            return None
+
+impl manyOf(
+    shown: List[Shown], orderBy: List[Sorting], having: Option[eval.Expr]
+) -> List[eval.Expr]:
+    mut all_: List[eval.Expr] = []
+    all_.reserve(len(shown) + len(orderBy))
+    for i in range(len(shown)):
+        invariant 0 <= i and i <= len(shown)
+        invariant all_ == [s.bound.expr for s in shown[:i]]
+        all_.push(shown[i].bound.expr.clone())
+    for i in range(len(orderBy)):
+        invariant 0 <= i and i <= len(orderBy)
+        invariant all_ == [s.bound.expr for s in shown] + [o.expr for o in orderBy[:i]]
+        all_.push(orderBy[i].expr.clone())
+    proof:
+        assert all_ == [s.bound.expr for s in shown] + [o.expr for o in orderBy]
+    mut out = manyFrom(all_, 0)
+    proof:
+        assert out == manyFrom([s.bound.expr for s in shown] + [o.expr for o in orderBy], 0)
+    if having is Some:
+        out.append(eval.many(having.value))
+    proof:
+        assert out
+            == manyFrom([s.bound.expr for s in shown] + [o.expr for o in orderBy], 0)
+                + ([] if having is None else eval.many(having.value))
+        assert manyOf(shown, orderBy, having) == out
+    return out
+
+impl manyFrom(all_: List[eval.Expr], i: int) -> List[eval.Expr]:
+    if i < 0 or i >= len(all_):
+        return []
+    mut out: List[eval.Expr] = []
+    mut at = i
+    while at < len(all_):
+        invariant i <= at and at <= len(all_)
+        invariant manyFrom(all_, i) == out + manyFrom(all_, at)
+        decreases len(all_) - at
+        proof:
+            before = out
+            assert manyFrom(all_, at) == eval.many(all_[at]) + manyFrom(all_, at + 1)
+        out.append(eval.many(all_[at]))
+        proof:
+            assert out == before + eval.many(all_[at])
+            assert out + manyFrom(all_, at + 1)
+                == before + (eval.many(all_[at]) + manyFrom(all_, at + 1))
+            assert out + manyFrom(all_, at + 1) == manyFrom(all_, i)
+        at += 1
+    proof:
+        assert manyFrom(all_, at) == []
+        assert out + manyFrom(all_, at) == out
+        assert out == manyFrom(all_, i)
+    return out
+
+impl sortingsOf(
+    terms: List[sql.Order], shown: List[Shown], scope: eval.Scope
+) -> Result[List[Sorting], Problem]:
+    mut bys: List[sql.Expr] = []
+    bys.reserve(len(terms))
+    for i in range(len(terms)):
+        invariant 0 <= i and i <= len(terms)
+        invariant bys == [t.by for t in terms[:i]]
+        bys.push(terms[i].by.clone())
+    proof:
+        assert bys == [t.by for t in terms]
+    found = sortings(bys, shown, scope, true, 0)
+    match take found:
+        case Err(why):
+            proof:
+                assert sortingsOf(terms, shown, scope) == Err(why)
+            return Err(why)
+        case Ok(fs):
+            proof:
+                fsGiven = fs
+            mut workFs = fs
+            mut out: List[Sorting] = []
+            out.reserve(len(workFs))
+            for i in range(len(workFs)):
+                invariant 0 <= i and i <= len(fsGiven)
+                invariant len(workFs) == len(fsGiven)
+                invariant all(
+                    workFs[k].expr == fsGiven[k].expr and workFs[k].how == fsGiven[k].how
+                    for k in range(i, len(workFs))
+                )
+                invariant out
+                    == [
+                        Sorting(
+                            fsGiven[k].expr,
+                            order.How(fsGiven[k].how.by, k < len(terms) and terms[k].down)
+                        )
+                        for k in range(i)
+                    ]
+                proof:
+                    assert workFs[i].expr == fsGiven[i].expr
+                    assert workFs[i].how == fsGiven[i].how
+                    assert all(
+                        workFs[k].expr == fsGiven[k].expr and workFs[k].how == fsGiven[k].how
+                        for k in range(i + 1, len(workFs))
+                    ):
+                        pass
+                expr = workFs[i].expr.replace(eval.Given(record.Null))
+                by = workFs[i].how.by
+                mut down = false
+                if i < len(terms):
+                    down = terms[i].down
+                proof:
+                    assert expr == fsGiven[i].expr
+                    assert by == fsGiven[i].how.by
+                    assert down == (i < len(terms) and terms[i].down)
+                    assert all(
+                        workFs[k].expr == fsGiven[k].expr and workFs[k].how == fsGiven[k].how
+                        for k in range(i + 1, len(workFs))
+                    ):
+                        pass
+                out.push(Sorting(expr, order.How(by, down)))
+                proof:
+                    assert out
+                        == [
+                            Sorting(
+                                fsGiven[k].expr,
+                                order.How(fsGiven[k].how.by, k < len(terms) and terms[k].down)
+                            )
+                            for k in range(i + 1)
+                        ]
+            proof:
+                assert out
+                    == [
+                        Sorting(
+                            fsGiven[k].expr,
+                            order.How(fsGiven[k].how.by, k < len(terms) and terms[k].down)
+                        )
+                        for k in range(len(fsGiven))
+                    ]
+                assert sortingsOf(terms, shown, scope) == Ok(out)
+            return Ok(out)
+
+impl run(p: Plan, take rows: List[List[record.Value]]) -> Result[List[List[record.Value]], Problem]:
+    proof:
+        givenRows = rows
+    mut workRows = rows
+    mut units: List[Unit] = []
+    units.reserve(len(workRows))
+    for i in range(len(workRows)):
+        invariant 0 <= i and i <= len(givenRows)
+        invariant len(workRows) == len(givenRows) and workRows[i:] == givenRows[i:]
+        invariant units == [Unit(givenRows[k], []) for k in range(i)]
+        proof:
+            assert workRows[i:][0] == givenRows[i:][0]
+            assert workRows[i] == givenRows[i]
+            assert all(workRows[k] == givenRows[k] for k in range(i + 1, len(workRows))):
+                assert workRows[i:][k - i] == givenRows[i:][k - i]
+        r = workRows[i].replace([])
+        proof:
+            assert r == givenRows[i]
+            assert workRows[i + 1:] == givenRows[i + 1:]
+        units.push(Unit(r, []))
+        proof:
+            assert units == [Unit(givenRows[k], []) for k in range(i + 1)]
+    proof:
+        assert units == [Unit(r, []) for r in givenRows]
+    chosen = chosenOf(p.where, units)
+    proof:
+        assert chosen == chosenOf(p.where, [Unit(r, []) for r in givenRows])
+    match take chosen:
+        case Err(why):
+            proof:
+                assert run(p, givenRows) == Err(why)
+            return Err(why)
+        case Ok(cs):
+            proof:
+                chosenUnits = cs
+            mut workCs = cs
+            mut rowList: List[List[record.Value]] = []
+            rowList.reserve(len(workCs))
+            for i in range(len(workCs)):
+                invariant 0 <= i and i <= len(chosenUnits)
+                invariant len(workCs) == len(chosenUnits)
+                invariant all(workCs[k].row == chosenUnits[k].row for k in range(i, len(workCs)))
+                invariant rowList == [chosenUnits[k].row for k in range(i)]
+                proof:
+                    assert workCs[i].row == chosenUnits[i].row
+                    assert all(
+                        workCs[k].row == chosenUnits[k].row for k in range(i + 1, len(workCs))
+                    ):
+                        pass
+                r = workCs[i].row.replace([])
+                proof:
+                    assert r == chosenUnits[i].row
+                    assert all(
+                        workCs[k].row == chosenUnits[k].row for k in range(i + 1, len(workCs))
+                    ):
+                        pass
+                rowList.push(r)
+                proof:
+                    assert rowList == [chosenUnits[k].row for k in range(i + 1)]
+            proof:
+                assert rowList == [u.row for u in chosenUnits]
+            found = unitsOf(p, rowList)
+            proof:
+                assert found == unitsOf(p, [u.row for u in chosenUnits])
+            match take found:
+                case Err(why):
+                    proof:
+                        assert run(p, givenRows) == Err(why)
+                    return Err(why)
+                case Ok(us):
+                    left = chosenOf(p.having, us)
+                    proof:
+                        assert left == chosenOf(p.having, us)
+                    match take left:
+                        case Err(why):
+                            proof:
+                                assert run(p, givenRows) == Err(why)
+                            return Err(why)
+                        case Ok(ls):
+                            proof:
+                                leftUnits = ls
+                            mut workLs = ls
+                            mut outLines: List[Line] = []
+                            outLines.reserve(len(workLs))
+                            for i in range(len(workLs)):
+                                invariant 0 <= i and i <= len(leftUnits)
+                                invariant len(workLs) == len(leftUnits)
+                                    and workLs[i:] == leftUnits[i:]
+                                invariant outLines
+                                    == [line(p, leftUnits[k]).value for k in range(i)]
+                                invariant all(line(p, leftUnits[k]) is Ok for k in range(i))
+                                proof:
+                                    assert workLs[i:][0] == leftUnits[i:][0]
+                                    assert workLs[i] == leftUnits[i]
+                                    assert all(
+                                        workLs[k] == leftUnits[k] for k in range(i + 1, len(workLs))
+                                    ):
+                                        assert workLs[i:][k - i] == leftUnits[i:][k - i]
+                                u = workLs[i].replace(Unit([], []))
+                                proof:
+                                    assert u == leftUnits[i]
+                                    assert workLs[i + 1:] == leftUnits[i + 1:]
+                                res = line(p, u)
+                                proof:
+                                    assert res == line(p, leftUnits[i])
+                                match take res:
+                                    case Err(why):
+                                        proof:
+                                            madeBad = [
+                                                line(p, leftUnits[k]) for k in range(len(leftUnits))
+                                            ]
+                                            assert madeBad[i] == Err(why)
+                                            assert all(madeBad[k] is Ok for k in range(i))
+                                            firstTroubleAt(madeBad, 0, i, why)
+                                            assert firstTrouble(madeBad, 0) == Some(why)
+                                            assert run(p, givenRows) == Err(Failed(why))
+                                        return Err(Failed(why))
+                                    case Ok(l):
+                                        outLines.push(l)
+                                        proof:
+                                            assert outLines
+                                                == [
+                                                    line(p, leftUnits[k]).value
+                                                    for k in range(i + 1)
+                                                ]
+                                            assert all(
+                                                line(p, leftUnits[k]) is Ok for k in range(i + 1)
+                                            )
+                            proof:
+                                madeOk = [line(p, leftUnits[k]) for k in range(len(leftUnits))]
+                                assert outLines
+                                    == [line(p, leftUnits[k]).value for k in range(len(leftUnits))]
+                                assert all(
+                                    line(p, leftUnits[k]) is Ok for k in range(len(leftUnits))
+                                )
+                                firstTroubleNone(madeOk, 0)
+                                assert firstTrouble(madeOk, 0) is None
+                                assert all(madeOk[k] is Ok for k in range(len(madeOk)))
+                                assert all(
+                                    lineOf(madeOk[k]) == madeOk[k].value for k in range(len(madeOk))
+                                ):
+                                    assert madeOk[k] is Ok
+                                assert all(
+                                    madeOk[k].value == outLines[k] for k in range(len(madeOk))
+                                )
+                                assert [lineOf(l) for l in madeOk] == outLines
+                            lines = onlyFirst(p, outLines)
+                            proof:
+                                assert lines == onlyFirst(p, [lineOf(l) for l in madeOk])
+                            proof:
+                                sortedLines = lines
+                            mut hows: List[order.How] = []
+                            hows.reserve(len(p.orderBy))
+                            for i in range(len(p.orderBy)):
+                                invariant 0 <= i and i <= len(p.orderBy)
+                                invariant hows == [o.how for o in p.orderBy[:i]]
+                                hows.push(p.orderBy[i].how)
+                            proof:
+                                assert hows == [o.how for o in p.orderBy]
+                            mut workLines = lines
+                            mut keysList: List[List[record.Value]] = []
+                            keysList.reserve(len(workLines))
+                            for i in range(len(workLines)):
+                                invariant 0 <= i and i <= len(sortedLines)
+                                invariant len(workLines) == len(sortedLines)
+                                invariant all(
+                                    workLines[k].keys == sortedLines[k].keys
+                                    for k in range(i, len(workLines))
+                                )
+                                invariant all(
+                                    workLines[k].values == sortedLines[k].values
+                                    for k in range(len(workLines))
+                                )
+                                invariant keysList == [sortedLines[k].keys for k in range(i)]
+                                proof:
+                                    assert workLines[i].keys == sortedLines[i].keys
+                                    assert all(
+                                        workLines[k].keys == sortedLines[k].keys
+                                        for k in range(i + 1, len(workLines))
+                                    ):
+                                        pass
+                                k = workLines[i].keys.replace([])
+                                proof:
+                                    assert k == sortedLines[i].keys
+                                    assert all(
+                                        workLines[k].keys == sortedLines[k].keys
+                                        for k in range(i + 1, len(workLines))
+                                    ):
+                                        pass
+                                keysList.push(k)
+                                proof:
+                                    assert keysList == [sortedLines[k].keys for k in range(i + 1)]
+                            proof:
+                                assert keysList == [l.keys for l in sortedLines]
+                            sorted_ = order.order(keysList, hows)
+                            proof:
+                                assert sorted_ == order.order([l.keys for l in sortedLines], hows)
+                                assert sorted_
+                                    == order.order(
+                                        [l.keys for l in lines], [o.how for o in p.orderBy]
+                                    )
+                            mut where: List[int] = []
+                            where.reserve(len(workLines))
+                            for k in range(len(workLines)):
+                                invariant 0 <= k and k <= len(sortedLines)
+                                invariant where == [-1 for x in range(k)]
+                                invariant len(where) == k
+                                where.push(-1)
+                            proof:
+                                assert where == [-1 for x in range(len(sortedLines))]
+                                assert len(where) == len(sortedLines)
+                            mut all_: List[List[record.Value]] = []
+                            all_.reserve(len(sorted_))
+                            for k in range(len(sorted_)):
+                                invariant 0 <= k and k <= len(sorted_)
+                                invariant len(where) == len(sortedLines)
+                                invariant len(workLines) == len(sortedLines)
+                                invariant all_
+                                    == [
+                                        sortedLines[sorted_[j]].values
+                                        for j in range(k)
+                                        if 0 <= sorted_[j] < len(sortedLines)
+                                    ]
+                                invariant all(
+                                    where[x] < 0
+                                        or 0 <= where[x] < len(all_)
+                                            and all_[where[x]] == sortedLines[x].values
+                                    for x in range(len(sortedLines))
+                                )
+                                invariant all(
+                                    not (where[x] < 0)
+                                        or workLines[x].values == sortedLines[x].values
+                                    for x in range(len(sortedLines))
+                                )
+                                i = sorted_[k]
+                                proof:
+                                    oldWhere = where
+                                    oldAll = all_
+                                    oldWork = workLines
+                                    assert all(
+                                        oldWhere[x] < 0
+                                            or 0 <= oldWhere[x] < len(oldAll)
+                                                and oldAll[oldWhere[x]] == sortedLines[x].values
+                                        for x in range(len(sortedLines))
+                                    )
+                                    assert all(
+                                        not (oldWhere[x] < 0)
+                                            or oldWork[x].values == sortedLines[x].values
+                                        for x in range(len(sortedLines))
+                                    )
+                                if 0 <= i and i < len(workLines):
+                                    if where[i] < 0:
+                                        proof:
+                                            assert workLines[i].values == sortedLines[i].values
+                                        row = workLines[i].values.replace([])
+                                        proof:
+                                            assert row == sortedLines[i].values
+                                        where[i] = len(all_)
+                                        all_.push(row)
+                                        proof:
+                                            assert all_[where[i]] == sortedLines[i].values
+                                            assert where[i] < len(all_)
+                                            assert all(
+                                                where[x] < 0
+                                                    or 0 <= where[x] < len(all_)
+                                                        and all_[where[x]] == sortedLines[x].values
+                                                for x in range(len(sortedLines))
+                                            ):
+                                                if where[x] < 0:
+                                                    pass
+                                                elif x == i:
+                                                    assert all_[where[x]] == sortedLines[x].values
+                                                else:
+                                                    assert where[x] == oldWhere[x]
+                                                    assert all_[where[x]] == oldAll[oldWhere[x]]
+                                                    assert oldAll[oldWhere[x]]
+                                                        == sortedLines[x].values
+                                            assert all(
+                                                not (where[x] < 0)
+                                                    or workLines[x].values == sortedLines[x].values
+                                                for x in range(len(sortedLines))
+                                            ):
+                                                if where[x] < 0:
+                                                    assert x != i
+                                                    assert workLines[x] == oldWork[x]
+                                                    assert workLines[x].values
+                                                        == sortedLines[x].values
+                                                else:
+                                                    pass
+                                    else:
+                                        row = all_[where[i]].clone()
+                                        proof:
+                                            assert row == sortedLines[i].values
+                                        all_.push(row)
+                                        proof:
+                                            assert all(
+                                                where[x] < 0
+                                                    or 0 <= where[x] < len(all_)
+                                                        and all_[where[x]] == sortedLines[x].values
+                                                for x in range(len(sortedLines))
+                                            ):
+                                                if where[x] < 0:
+                                                    pass
+                                                else:
+                                                    assert where[x] == oldWhere[x]
+                                                    assert all_[where[x]] == oldAll[oldWhere[x]]
+                                                    assert oldAll[oldWhere[x]]
+                                                        == sortedLines[x].values
+                                            assert all(
+                                                not (where[x] < 0)
+                                                    or workLines[x].values == sortedLines[x].values
+                                                for x in range(len(sortedLines))
+                                            ):
+                                                if where[x] < 0:
+                                                    assert workLines[x] == oldWork[x]
+                                                    assert workLines[x].values
+                                                        == sortedLines[x].values
+                                                else:
+                                                    pass
+                                    proof:
+                                        assert all_
+                                            == [
+                                                sortedLines[sorted_[j]].values
+                                                for j in range(k + 1)
+                                                if 0 <= sorted_[j] < len(sortedLines)
+                                            ]
+                                else:
+                                    proof:
+                                        assert all_
+                                            == [
+                                                sortedLines[sorted_[j]].values
+                                                for j in range(k + 1)
+                                                if 0 <= sorted_[j] < len(sortedLines)
+                                            ]
+                            proof:
+                                assert all_
+                                    == [lines[i].values for i in sorted_ if 0 <= i < len(lines)]
+                            from = within(p.offset, len(all_))
+                            mut end = len(all_)
+                            if p.limit is Some:
+                                end = from + within(p.limit.value, len(all_) - from)
+                            proof:
+                                assert end
+                                    == (
+                                        len(all_)
+                                            if p.limit is None
+                                            else from + within(p.limit.value, len(all_) - from)
+                                    )
+                                assert run(p, givenRows) == Ok(all_[from:end])
+                                assert 0 <= from and from <= len(all_)
+                                assert from <= end and end <= len(all_)
+                            proof:
+                                givenAll = all_
+                            mut out: List[List[record.Value]] = []
+                            out.reserve(end - from)
+                            for k in range(from, end):
+                                invariant from <= k and k <= end
+                                invariant len(all_) == len(givenAll) and all_[k:] == givenAll[k:]
+                                invariant out == [givenAll[j] for j in range(from, k)]
+                                proof:
+                                    assert all_[k:][0] == givenAll[k:][0]
+                                    assert all_[k] == givenAll[k]
+                                    assert all(
+                                        all_[j] == givenAll[j] for j in range(k + 1, len(all_))
+                                    ):
+                                        assert all_[k:][j - k] == givenAll[k:][j - k]
+                                row = all_[k].replace([])
+                                proof:
+                                    assert row == givenAll[k]
+                                    assert all_[k + 1:] == givenAll[k + 1:]
+                                out.push(row)
+                                proof:
+                                    assert out == [givenAll[j] for j in range(from, k + 1)]
+                            proof:
+                                assert 0 <= from and end <= len(givenAll)
+                                sliceRange(givenAll, from, end)
+                                assert [givenAll[j] for j in range(from, end)] == givenAll[from:end]
+                                assert out == givenAll[from:end]
+                                assert run(p, givenRows) == Ok(givenAll[from:end])
+                                assert run(p, givenRows) == Ok(out)
+                            return Ok(out)
+
+proof noMore(p: Plan, rows: List[List[record.Value]]):
+    chosen = chosenOf(p.where, [Unit(r, []) for r in rows])
+    match chosen:
+        case Err(why):
+            assert run(p, rows) == Err(why)
+            assert false
+        case Ok(cs):
+            units = unitsOf(p, [u.row for u in cs])
+            match units:
+                case Err(why):
+                    assert run(p, rows) == Err(why)
+                    assert false
+                case Ok(us):
+                    left = chosenOf(p.having, us)
+                    match left:
+                        case Err(why):
+                            assert run(p, rows) == Err(why)
+                            assert false
+                        case Ok(ls):
+                            made = [line(p, u) for u in ls]
+                            match firstTrouble(made, 0):
+                                case Some(why):
+                                    assert run(p, rows) == Err(Failed(why))
+                                    assert false
+                                case None:
+                                    lines = onlyFirst(p, [lineOf(l) for l in made])
+                                    sorted_ = order.order(
+                                        [l.keys for l in lines], [o.how for o in p.orderBy]
+                                    )
+                                    all_ = [lines[i].values for i in sorted_ if 0 <= i < len(lines)]
+                                    from = within(p.offset, len(all_))
+                                    end = len(all_)
+                                        if p.limit is None
+                                        else from + within(p.limit.value, len(all_) - from)
+                                    assert run(p, rows) == Ok(all_[from:end])
+                                    withinLe(p.offset, len(all_))
+                                    assert 0 <= from and from <= len(all_)
+                                    withinLe(p.limit.value, len(all_) - from)
+                                    assert 0 <= within(p.limit.value, len(all_) - from)
+                                    assert within(p.limit.value, len(all_) - from) <= p.limit.value
+                                    assert from <= end and end <= len(all_)
+                                    assert len(all_[from:end]) == end - from
+                                    assert len(run(p, rows).value) <= p.limit.value
+
+proof withinLe(n: int, most: int):
+    require 0 <= most
+    ensure 0 <= within(n, most) and within(n, most) <= most
+    if n < 0:
+        assert within(n, most) == 0
+    elif n > most:
+        assert within(n, most) == most
+    else:
+        assert within(n, most) == n
+
+proof firstTroubleAt(items: List[Result[Line, eval.Trouble]], i: int, at: int, why: eval.Trouble):
+    require 0 <= i <= at < len(items)
+    require all(items[k] is Ok for k in range(i, at))
+    require items[at] is Err and items[at].why == why
+    ensure firstTrouble(items, i) == Some(why)
+    decreases at - i
+    if i < at:
+        assert firstTrouble(items, i) == firstTrouble(items, i + 1)
+        firstTroubleAt(items, i + 1, at, why)
+    else:
+        assert firstTrouble(items, i) == Some(why)
+
+proof firstTroubleNone(items: List[Result[Line, eval.Trouble]], i: int):
+    require 0 <= i <= len(items) and all(items[k] is Ok for k in range(i, len(items)))
+    ensure firstTrouble(items, i) is None
+    decreases len(items) - i
+    if i < len(items):
+        assert firstTrouble(items, i) == firstTrouble(items, i + 1)
+        firstTroubleNone(items, i + 1)
+
+proof sliceRange[T](xs: List[T], from: int, to: int):
+    require 0 <= from <= to <= len(xs)
+    ensure [xs[j] for j in range(from, to)] == xs[from:to]
+    pass
+
+impl chosenOf(test: Option[eval.Expr], take units: List[Unit]) -> Result[List[Unit], Problem]:
+    proof:
+        given = units
+    if test is None:
+        return Ok(units)
+    mut work = units
+    mut found: List[Result[record.Value, eval.Trouble]] = []
+    found.reserve(len(work))
+    for i in range(len(work)):
+        invariant len(work) == len(given) and work[i:] == given[i:]
+        invariant found == [eval.of(test.value, u.row, u.group) for u in given[:i]]
+        proof:
+            assert work[i:][0] == given[i:][0]
+            assert work[i] == given[i]
+        found.push(eval.of(test.value, work[i].row, work[i].group))
+    proof:
+        assert found == [eval.of(test.value, u.row, u.group) for u in given]
+    wrong = firstWrong(found, 0)
+    proof:
+        assert wrong == firstWrong(found, 0)
+    match wrong:
+        case Some(why):
+            proof:
+                assert chosenOf(test, given) == Err(Failed(why))
+            return Err(Failed(why))
+        case None:
+            mut out: List[Unit] = []
+            out.reserve(len(work))
+            for i in range(len(work)):
+                invariant len(work) == len(given) and work[i:] == given[i:]
+                invariant out == [given[k] for k in range(i) if isTrue(test.value, given[k])]
+                proof:
+                    assert work[i:][0] == given[i:][0]
+                    assert work[i] == given[i]
+                    assert all(work[k] == given[k] for k in range(i + 1, len(work))):
+                        assert work[i:][k - i] == given[i:][k - i]
+                    assert found[i] == eval.of(test.value, given[i].row, given[i].group)
+                    assert isTrue(test.value, given[i])
+                        == (value.truth(there(found[i])) == Some(true))
+                match found[i]:
+                    case Ok(v):
+                        proof:
+                            assert there(found[i]) == v
+                        if value.truth(v) == Some(true):
+                            proof:
+                                assert isTrue(test.value, given[i])
+                            u = work[i].replace(Unit([], []))
+                            proof:
+                                assert u == given[i]
+                                assert work[i + 1:] == given[i + 1:]
+                            out.push(u)
+                            proof:
+                                assert out
+                                    == [
+                                        given[k]
+                                        for k in range(i + 1)
+                                        if isTrue(test.value, given[k])
+                                    ]
+                        else:
+                            proof:
+                                assert not isTrue(test.value, given[i])
+                                assert out
+                                    == [
+                                        given[k]
+                                        for k in range(i + 1)
+                                        if isTrue(test.value, given[k])
+                                    ]
+                    case Err(_):
+                        proof:
+                            assert there(found[i]) == record.Null
+                            assert value.truth(record.Null) is None
+                            assert value.truth(there(found[i])) == value.truth(record.Null)
+                            assert value.truth(there(found[i])) is None
+                            assert value.truth(there(found[i])) != Some(true)
+                            assert not isTrue(test.value, given[i])
+                            assert out
+                                == [given[k] for k in range(i + 1) if isTrue(test.value, given[k])]
+            proof:
+                assert out == [u for u in given if isTrue(test.value, u)]
+                assert chosenOf(test, given) == Ok(out)
+            return Ok(out)
+
+impl firstWrong(items: List[Result[record.Value, eval.Trouble]], i: int) -> Option[eval.Trouble]:
+    if i < 0 or i >= len(items):
+        return None
+    mut at = i
+    while at < len(items):
+        invariant i <= at and at <= len(items)
+        invariant firstWrong(items, i) == firstWrong(items, at)
+        decreases len(items) - at
+        if items[at] is Err:
+            proof:
+                assert firstWrong(items, at) == Some(items[at].why)
+            return Some(items[at].why)
+        proof:
+            assert firstWrong(items, at) == firstWrong(items, at + 1)
+        at += 1
+    proof:
+        assert firstWrong(items, at) is None
+        assert firstWrong(items, i) is None
+    return None
+
+impl unitsOf(p: Plan, take rows: List[List[record.Value]]) -> Result[List[Unit], Problem]:
+    proof:
+        given = rows
+    if not p.grouped:
+        mut work = rows
+        mut out: List[Unit] = []
+        out.reserve(len(work))
+        for i in range(len(work)):
+            invariant 0 <= i and i <= len(given)
+            invariant len(work) == len(given) and work[i:] == given[i:]
+            invariant out == [Unit(given[k], []) for k in range(i)]
+            proof:
+                assert work[i:][0] == given[i:][0]
+                assert work[i] == given[i]
+                assert all(work[k] == given[k] for k in range(i + 1, len(work))):
+                    assert work[i:][k - i] == given[i:][k - i]
+            r = work[i].replace([])
+            proof:
+                assert r == given[i]
+                assert work[i + 1:] == given[i + 1:]
+            out.push(Unit(r, []))
+            proof:
+                assert out == [Unit(given[k], []) for k in range(i + 1)]
+        proof:
+            assert out == [Unit(r, []) for r in given]
+            assert unitsOf(p, given) == Ok(out)
+        return Ok(out)
+    if len(p.groupBy) == 0:
+        found = unitOf(p, rows)
+        proof:
+            assert found == unitOf(p, given)
+        match take found:
+            case Err(why):
+                proof:
+                    assert unitsOf(p, given) == Err(why)
+                return Err(why)
+            case Ok(u):
+                proof:
+                    assert unitOf(p, given) == Ok(u)
+                    assert unitsOf(p, given) == Ok([u])
+                return Ok([u])
+    mut exprList: List[eval.Expr] = []
+    exprList.reserve(len(p.groupBy))
+    for i in range(len(p.groupBy)):
+        invariant 0 <= i and i <= len(p.groupBy)
+        invariant exprList == [g.expr for g in p.groupBy[:i]]
+        exprList.push(p.groupBy[i].expr.clone())
+    proof:
+        assert exprList == [g.expr for g in p.groupBy]
+    mut keys: List[Result[List[record.Value], eval.Trouble]] = []
+    keys.reserve(len(rows))
+    for i in range(len(rows)):
+        invariant 0 <= i and i <= len(given)
+        invariant keys == [valuesOf(exprList, Unit(given[k], [])) for k in range(i)]
+        k = valuesOfRow(exprList, rows[i])
+        proof:
+            assert k == valuesOf(exprList, Unit(given[i], []))
+        keys.push(k)
+    proof:
+        assert keys == [valuesOf([g.expr for g in p.groupBy], Unit(r, [])) for r in given]
+    wrong = firstOf(keys, 0)
+    proof:
+        assert wrong == firstOf(keys, 0)
+    match take wrong:
+        case Some(why):
+            proof:
+                assert firstOf(keys, 0) is Some
+                assert firstOf(keys, 0) == Some(why)
+                assert firstOf(keys, 0).value == why
+                assert unitsOf(p, given) == Err(Failed(why))
+            return Err(Failed(why))
+        case None:
+            pass
+    proof:
+        givenKeys = keys
+    mut allKeys: List[List[record.Value]] = []
+    allKeys.reserve(len(keys))
+    for i in range(len(keys)):
+        invariant 0 <= i and i <= len(givenKeys)
+        invariant len(keys) == len(givenKeys) and keys[i:] == givenKeys[i:]
+        invariant allKeys == [thereAll(givenKeys[k]) for k in range(i)]
+        proof:
+            assert keys[i:][0] == givenKeys[i:][0]
+            assert keys[i] == givenKeys[i]
+            assert all(keys[k] == givenKeys[k] for k in range(i + 1, len(keys))):
+                assert keys[i:][k - i] == givenKeys[i:][k - i]
+        kv = keys[i].replace(Ok([]))
+        proof:
+            assert kv == givenKeys[i]
+            assert keys[i + 1:] == givenKeys[i + 1:]
+        match take kv:
+            case Ok(v):
+                proof:
+                    assert thereAll(givenKeys[i]) == v
+                allKeys.push(v)
+            case Err(_):
+                proof:
+                    assert thereAll(givenKeys[i]) == []
+                allKeys.push([])
+        proof:
+            assert allKeys == [thereAll(givenKeys[k]) for k in range(i + 1)]
+    proof:
+        assert allKeys == [thereAll(k) for k in givenKeys]
+    mut hows: List[order.How] = []
+    hows.reserve(len(p.groupBy))
+    for i in range(len(p.groupBy)):
+        invariant 0 <= i and i <= len(p.groupBy)
+        invariant hows == [g.how for g in p.groupBy[:i]]
+        hows.push(p.groupBy[i].how)
+    proof:
+        assert hows == [g.how for g in p.groupBy]
+    groups = order.groups(allKeys, hows)
+    proof:
+        assert groups == order.groups([thereAll(k) for k in givenKeys], hows)
+        assert groups == order.groups([thereAll(k) for k in givenKeys], [g.how for g in p.groupBy])
+    mut whereGroup: List[int] = []
+    whereGroup.reserve(len(rows))
+    mut wherePos: List[int] = []
+    wherePos.reserve(len(rows))
+    for k in range(len(rows)):
+        invariant 0 <= k and k <= len(given)
+        invariant whereGroup == [-1 for x in range(k)]
+        invariant wherePos == [0 for x in range(k)]
+        invariant len(whereGroup) == k and len(wherePos) == k
+        whereGroup.push(-1)
+        wherePos.push(0)
+    proof:
+        assert whereGroup == [-1 for x in range(len(given))]
+        assert wherePos == [0 for x in range(len(given))]
+        assert len(whereGroup) == len(given) and len(wherePos) == len(given)
+    mut workRows = rows
+    proof:
+        assert len(workRows) == len(given)
+        assert all(whereGroup[k] < 0 for k in range(len(given)))
+        assert all(not (whereGroup[k] < 0) or workRows[k] == given[k] for k in range(len(given)))
+    mut groupRows: List[List[List[record.Value]]] = []
+    groupRows.reserve(len(groups))
+    for gi in range(len(groups)):
+        invariant 0 <= gi and gi <= len(groups)
+        invariant len(groupRows) == gi
+        invariant len(whereGroup) == len(given) and len(wherePos) == len(given)
+        invariant len(workRows) == len(given)
+        invariant groupRows == [[given[i] for i in g if 0 <= i < len(given)] for g in groups[:gi]]
+        invariant all(
+            whereGroup[k] < 0
+                or 0 <= whereGroup[k] < len(groupRows)
+                    and 0 <= wherePos[k] < len(groupRows[whereGroup[k]])
+                    and groupRows[whereGroup[k]][wherePos[k]] == given[k]
+            for k in range(len(given))
+        )
+        invariant all(not (whereGroup[k] < 0) or workRows[k] == given[k] for k in range(len(given)))
+        groupRows.push([])
+        proof:
+            assert len(groupRows) == gi + 1
+            assert groupRows[:gi]
+                == [[given[i] for i in g if 0 <= i < len(given)] for g in groups[:gi]]
+            assert groupRows[gi] == []
+        g = groups[gi].clone()
+        proof:
+            assert g == groups[gi]
+        for j in range(len(g)):
+            invariant 0 <= j and j <= len(g)
+            invariant len(groupRows) == gi + 1
+            invariant len(whereGroup) == len(given) and len(wherePos) == len(given)
+            invariant len(workRows) == len(given)
+            invariant groupRows[:gi]
+                == [[given[i] for i in gg if 0 <= i < len(given)] for gg in groups[:gi]]
+            invariant groupRows[gi] == [given[i] for i in g[:j] if 0 <= i < len(given)]
+            invariant all(
+                whereGroup[k] < 0
+                    or 0 <= whereGroup[k] < len(groupRows)
+                        and 0 <= wherePos[k] < len(groupRows[whereGroup[k]])
+                        and groupRows[whereGroup[k]][wherePos[k]] == given[k]
+                for k in range(len(given))
+            )
+            invariant all(
+                not (whereGroup[k] < 0) or workRows[k] == given[k] for k in range(len(given))
+            )
+            i = g[j]
+            if 0 <= i and i < len(workRows):
+                if whereGroup[i] < 0:
+                    proof:
+                        assert workRows[i] == given[i]
+                    row = workRows[i].replace([])
+                    proof:
+                        assert row == given[i]
+                    whereGroup[i] = gi
+                    wherePos[i] = len(groupRows[gi])
+                    groupRows[gi].push(row)
+                    proof:
+                        assert groupRows[gi] == [given[x] for x in g[:j + 1] if 0 <= x < len(given)]
+                        assert whereGroup[i] == gi and wherePos[i] == len(groupRows[gi]) - 1
+                        assert groupRows[whereGroup[i]][wherePos[i]] == given[i]
+                    assert all(
+                        whereGroup[x] < 0
+                            or 0 <= whereGroup[x] < len(groupRows)
+                                and 0 <= wherePos[x] < len(groupRows[whereGroup[x]])
+                                and groupRows[whereGroup[x]][wherePos[x]] == given[x]
+                        for x in range(len(given))
+                    ):
+                        if whereGroup[x] < 0:
+                            pass
+                        elif x == i:
+                            assert groupRows[whereGroup[x]][wherePos[x]] == given[x]
+                        elif whereGroup[x] == gi:
+                            assert wherePos[x] < len(groupRows[gi]) - 1
+                            assert groupRows[whereGroup[x]][wherePos[x]] == given[x]
+                        else:
+                            assert groupRows[whereGroup[x]][wherePos[x]] == given[x]
+                else:
+                    mut row: List[record.Value] = []
+                    if whereGroup[i] == gi:
+                        row = groupRows[gi][wherePos[i]].clone()
+                    else:
+                        row = groupRows[whereGroup[i]][wherePos[i]].clone()
+                    proof:
+                        assert row == given[i]
+                    groupRows[gi].push(row)
+                    proof:
+                        assert groupRows[gi] == [given[x] for x in g[:j + 1] if 0 <= x < len(given)]
+                        assert all(
+                            whereGroup[x] < 0
+                                or 0 <= whereGroup[x] < len(groupRows)
+                                    and 0 <= wherePos[x] < len(groupRows[whereGroup[x]])
+                                    and groupRows[whereGroup[x]][wherePos[x]] == given[x]
+                            for x in range(len(given))
+                        ):
+                            if whereGroup[x] < 0:
+                                pass
+                            else:
+                                if whereGroup[x] == gi:
+                                    assert wherePos[x] < len(groupRows[gi]) - 1
+                                assert groupRows[whereGroup[x]][wherePos[x]] == given[x]
+            else:
+                proof:
+                    assert [given[x] for x in g[:j + 1] if 0 <= x < len(given)]
+                        == [given[x] for x in g[:j] if 0 <= x < len(given)]
+        proof:
+            assert groupRows[gi] == [given[x] for x in g if 0 <= x < len(given)]
+            assert len(groupRows) == gi + 1
+            assert gi < len(groupRows)
+            sliceSplit(groupRows, gi)
+            assert groupRows[:gi + 1] == groupRows
+            assert groupRows == groupRows[:gi] + [groupRows[gi]]
+            targetSplit(groups, given, gi)
+            assert g == groups[gi]
+            assert [[given[i] for i in gg if 0 <= i < len(given)] for gg in groups[:gi + 1]]
+                == [[given[i] for i in gg if 0 <= i < len(given)] for gg in groups[:gi]]
+                    + [[given[i] for i in g if 0 <= i < len(given)]]
+            assert groupRows
+                == [[given[i] for i in gg if 0 <= i < len(given)] for gg in groups[:gi + 1]]
+    proof:
+        assert groupRows == [[given[i] for i in g if 0 <= i < len(given)] for g in groups]
+        assert groups == order.groups([thereAll(k) for k in givenKeys], [g.how for g in p.groupBy])
+        assert unitsOf(p, given) == allUnits(p, groupRows, 0)
+    return allUnits(p, groupRows, 0)
+
+fn valuesOfRow(
+    exprs: List[eval.Expr], row: List[record.Value]
+) -> Result[List[record.Value], eval.Trouble]:
+    ensure result == valuesOf(exprs, Unit(row, []))
+    proof:
+        u = Unit(row, [])
+    mut found: List[Result[record.Value, eval.Trouble]] = []
+    found.reserve(len(exprs))
+    for i in range(len(exprs)):
+        invariant 0 <= i and i <= len(exprs)
+        invariant found == [eval.of(e, row, []) for e in exprs[:i]]
+        found.push(eval.of(exprs[i], row, []))
+    proof:
+        assert found == [eval.of(e, u.row, u.group) for e in exprs]
+    wrong = firstWrong(found, 0)
+    proof:
+        assert wrong == firstWrong(found, 0)
+    match wrong:
+        case Some(why):
+            proof:
+                assert firstWrong(found, 0) is Some
+                assert firstWrong(found, 0) == Some(why)
+                assert firstWrong(found, 0).value == why
+                assert valuesOf(exprs, u) == Err(firstWrong(found, 0).value)
+                assert valuesOf(exprs, u) == Err(why)
+                assert valuesOf(exprs, Unit(row, [])) == Err(why)
+            return Err(why)
+        case None:
+            proof:
+                givenFound = found
+            mut out: List[record.Value] = []
+            out.reserve(len(found))
+            for i in range(len(found)):
+                invariant 0 <= i and i <= len(givenFound)
+                invariant len(found) == len(givenFound) and found[i:] == givenFound[i:]
+                invariant out == [there(givenFound[k]) for k in range(i)]
+                proof:
+                    assert found[i:][0] == givenFound[i:][0]
+                    assert found[i] == givenFound[i]
+                    assert all(found[k] == givenFound[k] for k in range(i + 1, len(found))):
+                        assert found[i:][k - i] == givenFound[i:][k - i]
+                v = found[i].replace(Ok(record.Null))
+                proof:
+                    assert v == givenFound[i]
+                    assert found[i + 1:] == givenFound[i + 1:]
+                match take v:
+                    case Ok(x):
+                        out.push(x)
+                    case Err(_):
+                        out.push(record.Null)
+                proof:
+                    assert out == [there(givenFound[k]) for k in range(i + 1)]
+            proof:
+                assert out == [there(v) for v in givenFound]
+                assert firstWrong(givenFound, 0) is None
+                assert valuesOf(exprs, u) == Ok([there(v) for v in givenFound])
+                assert valuesOf(exprs, u) == Ok(out)
+                assert valuesOf(exprs, Unit(row, [])) == Ok(out)
+            return Ok(out)
+
+proof sliceSplit[T](xs: List[T], i: int):
+    require 0 <= i < len(xs)
+    ensure xs[:i + 1] == xs[:i] + [xs[i]]
+    pass
+
+proof targetSplit(groups: List[List[int]], given: List[List[record.Value]], i: int):
+    require 0 <= i < len(groups)
+    ensure [[given[x] for x in g if 0 <= x < len(given)] for g in groups[:i + 1]]
+        == [[given[x] for x in g if 0 <= x < len(given)] for g in groups[:i]]
+            + [[given[x] for x in groups[i] if 0 <= x < len(given)]]
+    sliceSplit(groups, i)
+    assert groups[:i + 1] == groups[:i] + [groups[i]]
+
+impl unitOf(p: Plan, take group: List[List[record.Value]]) -> Result[Unit, Problem]:
+    proof:
+        given = group
+    found = furthestOf(manyOf(p.shown, p.orderBy, p.having))
+    if len(group) == 0:
+        nothing = nullRow(p.width)
+        proof:
+            assert nothing == [record.Null for i in range(p.width)]
+            assert unitOf(p, given) == Ok(Unit(nothing, given))
+        return Ok(Unit(nothing, group))
+    match found:
+        case None:
+            row = group[0].clone()
+            proof:
+                assert row == given[0]
+                assert unitOf(p, given) == Ok(Unit(given[0], given))
+            return Ok(Unit(row, group))
+        case Some(e):
+            match e:
+                case Many(how, args, by, _):
+                    if len(args) == 0:
+                        row = group[0].clone()
+                        proof:
+                            assert row == given[0]
+                            assert unitOf(p, given) == Ok(Unit(given[0], given))
+                        return Ok(Unit(row, group))
+                    mut vals: List[record.Value] = []
+                    vals.reserve(len(group))
+                    for i in range(len(group)):
+                        invariant 0 <= i and i <= len(group)
+                        invariant vals == [there(eval.of(args[0], group[k], [])) for k in range(i)]
+                        invariant all(eval.of(args[0], group[k], []) is Ok for k in range(i))
+                        v = eval.of(args[0], group[i], [])
+                        match take v:
+                            case Err(why):
+                                proof:
+                                    valuesFound = [eval.of(args[0], r, []) for r in given]
+                                    assert valuesFound[i] == Err(why)
+                                    assert all(valuesFound[k] is Ok for k in range(i))
+                                    firstWrongAt(valuesFound, 0, i, why)
+                                    assert firstWrong(valuesFound, 0) == Some(why)
+                                    assert unitOf(p, given) == Err(Failed(why))
+                                return Err(Failed(why))
+                            case Ok(x):
+                                proof:
+                                    assert eval.of(args[0], group[i], []) is Ok
+                                    assert there(eval.of(args[0], group[i], [])) == x
+                                vals.push(x)
+                                proof:
+                                    assert vals
+                                        == [
+                                            there(eval.of(args[0], group[k], []))
+                                            for k in range(i + 1)
+                                        ]
+                                    assert all(
+                                        eval.of(args[0], group[k], []) is Ok for k in range(i + 1)
+                                    )
+                    proof:
+                        valuesFoundOk = [eval.of(args[0], r, []) for r in given]
+                        assert all(valuesFoundOk[k] is Ok for k in range(len(valuesFoundOk)))
+                        firstWrongNone(valuesFoundOk, 0)
+                        assert firstWrong(valuesFoundOk, 0) is None
+                        assert vals == [there(v) for v in valuesFoundOk]
+                    at = totals.furthest(vals, how is Largest, by)
+                    proof:
+                        assert at
+                            == totals.furthest(
+                                [there(v) for v in valuesFoundOk], how is Largest, by
+                            )
+                    if 0 <= at and at < len(group):
+                        row = group[at].clone()
+                        proof:
+                            assert row == given[at]
+                            assert unitOf(p, given) == Ok(Unit(given[at], given))
+                        return Ok(Unit(row, group))
+                    nothing = nullRow(p.width)
+                    proof:
+                        assert nothing == [record.Null for i in range(p.width)]
+                        assert unitOf(p, given) == Ok(Unit(nothing, given))
+                    return Ok(Unit(nothing, group))
+                case _:
+                    row = group[0].clone()
+                    proof:
+                        assert row == given[0]
+                        assert unitOf(p, given) == Ok(Unit(given[0], given))
+                    return Ok(Unit(row, group))
+
+fn nullRow(width: int) -> List[record.Value]:
+    ensure result == [record.Null for i in range(width)]
+    if width <= 0:
+        proof:
+            assert [record.Null for i in range(width)] == []
+        return []
+    mut out: List[record.Value] = []
+    out.reserve(width)
+    for i in range(width):
+        invariant 0 <= i and i <= width
+        invariant out == [record.Null for k in range(i)]
+        out.push(record.Null)
+    proof:
+        assert out == [record.Null for k in range(width)]
+    return out
+
+proof firstWrongAt(
+    items: List[Result[record.Value, eval.Trouble]], i: int, at: int, why: eval.Trouble
+):
+    require 0 <= i <= at < len(items)
+    require all(items[k] is Ok for k in range(i, at))
+    require items[at] is Err and items[at].why == why
+    ensure firstWrong(items, i) == Some(why)
+    decreases at - i
+    if i < at:
+        assert firstWrong(items, i) == firstWrong(items, i + 1)
+        firstWrongAt(items, i + 1, at, why)
+    else:
+        assert firstWrong(items, i) == Some(why)
+
+proof firstWrongNone(items: List[Result[record.Value, eval.Trouble]], i: int):
+    require 0 <= i <= len(items) and all(items[k] is Ok for k in range(i, len(items)))
+    ensure firstWrong(items, i) is None
+    decreases len(items) - i
+    if i < len(items):
+        assert firstWrong(items, i) == firstWrong(items, i + 1)
+        firstWrongNone(items, i + 1)
+
+impl furthestOf(many: List[eval.Expr]) -> Option[eval.Expr]:
+    mut those: List[eval.Expr] = []
+    for i in range(len(many)):
+        invariant 0 <= i and i <= len(many)
+        invariant those == [m for m in many[:i] if isFurthest(m)]
+        if isFurthest(many[i]):
+            those.push(many[i].clone())
+            proof:
+                assert those == [m for m in many[:i + 1] if isFurthest(m)]
+    proof:
+        assert those == [m for m in many if isFurthest(m)]
+    if len(those) == 0:
+        proof:
+            assert furthestOf(many) is None
+        return None
+    proof:
+        before = those
+    last = those.pop()
+    proof:
+        assert last == before[len(before) - 1]
+        assert furthestOf(many) == Some(before[len(before) - 1])
+        assert furthestOf(many) == Some(last)
+    return Some(last)
+
+impl firstOf(items: List[Result[List[record.Value], eval.Trouble]], i: int) -> Option[eval.Trouble]:
+    if i < 0 or i >= len(items):
+        return None
+    mut at = i
+    while at < len(items):
+        invariant i <= at and at <= len(items)
+        invariant firstOf(items, i) == firstOf(items, at)
+        decreases len(items) - at
+        if items[at] is Err:
+            proof:
+                assert firstOf(items, at) == Some(items[at].why)
+            return Some(items[at].why)
+        proof:
+            assert firstOf(items, at) == firstOf(items, at + 1)
+        at += 1
+    proof:
+        assert firstOf(items, at) is None
+        assert firstOf(items, i) is None
+    return None
+
+impl allUnits(
+    p: Plan, take groups: List[List[List[record.Value]]], i: int
+) -> Result[List[Unit], Problem]:
+    proof:
+        given = groups
+    if i < 0 or i >= len(groups):
+        proof:
+            assert allUnits(p, given, i) == Ok([])
+        return Ok([])
+    mut work = groups
+    mut at = i
+    mut out: List[Unit] = []
+    while at < len(work):
+        invariant i <= at and at <= len(work)
+        invariant len(work) == len(given) and work[at:] == given[at:]
+        invariant all(unitOf(p, given[k]) is Ok for k in range(i, at))
+        invariant out == [unitOf(p, given[k]).value for k in range(i, at)]
+        invariant allUnits(p, given, at) is Err and allUnits(p, given, i) == allUnits(p, given, at)
+            or allUnits(p, given, at) is Ok
+                and allUnits(p, given, i) == Ok(out + allUnits(p, given, at).value)
+        decreases len(work) - at
+        proof:
+            assert work[at:][0] == given[at:][0]
+            assert work[at] == given[at]
+            assert all(work[k] == given[k] for k in range(at + 1, len(work))):
+                assert work[at:][k - at] == given[at:][k - at]
+        g = work[at].replace([])
+        proof:
+            assert g == given[at]
+            assert work[at + 1:] == given[at + 1:]
+            before = out
+        here = unitOf(p, g)
+        proof:
+            assert here == unitOf(p, given[at])
+        match take here:
+            case Err(why):
+                proof:
+                    assert unitOf(p, given[at]) is Err
+                    assert allUnits(p, given, at) == Err(why)
+                    assert allUnits(p, given, i) == Err(why)
+                return Err(why)
+            case Ok(u):
+                proof:
+                    assert unitOf(p, given[at]) == Ok(u)
+                    if allUnits(p, given, at + 1) is Err:
+                        assert allUnits(p, given, at) == allUnits(p, given, at + 1)
+                    else:
+                        assert allUnits(p, given, at) == Ok([u] + allUnits(p, given, at + 1).value)
+                out.push(u)
+                proof:
+                    assert out == before + [u]
+                    assert out == [unitOf(p, given[k]).value for k in range(i, at + 1)]
+                    if allUnits(p, given, at + 1) is Err:
+                        assert allUnits(p, given, at) is Err
+                        assert allUnits(p, given, i) == allUnits(p, given, at + 1)
+                    else:
+                        assert allUnits(p, given, at) is Ok
+                        assert allUnits(p, given, i) == Ok(before + allUnits(p, given, at).value)
+                        assert before + allUnits(p, given, at).value
+                            == before + ([u] + allUnits(p, given, at + 1).value)
+                        assert before + ([u] + allUnits(p, given, at + 1).value)
+                            == (before + [u]) + allUnits(p, given, at + 1).value
+                        assert allUnits(p, given, i) == Ok(out + allUnits(p, given, at + 1).value)
+        at += 1
+    proof:
+        assert allUnits(p, given, at) == Ok([])
+        assert allUnits(p, given, i) == Ok(out)
+    return Ok(out)
+
+impl line(p: Plan, take u: Unit) -> Result[Line, eval.Trouble]:
+    proof:
+        given = u
+        shownExprs = [s.bound.expr for s in p.shown]
+        orderExprs = [o.expr for o in p.orderBy]
+    mut values: List[record.Value] = []
+    values.reserve(len(p.shown))
+    for i in range(len(p.shown)):
+        invariant 0 <= i and i <= len(p.shown)
+        invariant values
+            == [there(eval.of(s.bound.expr, given.row, given.group)) for s in p.shown[:i]]
+        invariant all(eval.of(s.bound.expr, given.row, given.group) is Ok for s in p.shown[:i])
+        v = eval.of(p.shown[i].bound.expr, u.row, u.group)
+        match take v:
+            case Err(why):
+                proof:
+                    shownFoundBad = [eval.of(e, given.row, given.group) for e in shownExprs]
+                    assert shownFoundBad[i] == Err(why)
+                    assert all(shownFoundBad[k] is Ok for k in range(i))
+                    firstWrongAt(shownFoundBad, 0, i, why)
+                    assert firstWrong(shownFoundBad, 0) == Some(why)
+                    assert valuesOf(shownExprs, given) == Err(why)
+                    assert line(p, given) == Err(why)
+                return Err(why)
+            case Ok(x):
+                proof:
+                    assert eval.of(p.shown[i].bound.expr, given.row, given.group) is Ok
+                    assert there(eval.of(p.shown[i].bound.expr, given.row, given.group)) == x
+                values.push(x)
+                proof:
+                    assert values
+                        == [
+                            there(eval.of(s.bound.expr, given.row, given.group))
+                            for s in p.shown[:i + 1]
+                        ]
+                    assert all(
+                        eval.of(s.bound.expr, given.row, given.group) is Ok for s in p.shown[:i + 1]
+                    )
+    proof:
+        assert values == [there(eval.of(s.bound.expr, given.row, given.group)) for s in p.shown]
+        shownFoundOk = [eval.of(e, given.row, given.group) for e in shownExprs]
+        assert all(shownFoundOk[k] is Ok for k in range(len(shownFoundOk)))
+        firstWrongNone(shownFoundOk, 0)
+        assert firstWrong(shownFoundOk, 0) is None
+        assert [there(v) for v in shownFoundOk] == values
+        assert valuesOf(shownExprs, given) == Ok([there(v) for v in shownFoundOk])
+        assert valuesOf(shownExprs, given) == Ok(values)
+    mut keys: List[record.Value] = []
+    keys.reserve(len(p.orderBy))
+    for i in range(len(p.orderBy)):
+        invariant 0 <= i and i <= len(p.orderBy)
+        invariant keys == [there(eval.of(o.expr, given.row, given.group)) for o in p.orderBy[:i]]
+        invariant all(eval.of(o.expr, given.row, given.group) is Ok for o in p.orderBy[:i])
+        v = eval.of(p.orderBy[i].expr, u.row, u.group)
+        match take v:
+            case Err(why):
+                proof:
+                    orderFoundBad = [eval.of(e, given.row, given.group) for e in orderExprs]
+                    assert orderFoundBad[i] == Err(why)
+                    assert all(orderFoundBad[k] is Ok for k in range(i))
+                    firstWrongAt(orderFoundBad, 0, i, why)
+                    assert firstWrong(orderFoundBad, 0) == Some(why)
+                    assert valuesOf(orderExprs, given) == Err(why)
+                    assert line(p, given) == Err(why)
+                return Err(why)
+            case Ok(x):
+                proof:
+                    assert eval.of(p.orderBy[i].expr, given.row, given.group) is Ok
+                    assert there(eval.of(p.orderBy[i].expr, given.row, given.group)) == x
+                keys.push(x)
+                proof:
+                    assert keys
+                        == [
+                            there(eval.of(o.expr, given.row, given.group))
+                            for o in p.orderBy[:i + 1]
+                        ]
+                    assert all(
+                        eval.of(o.expr, given.row, given.group) is Ok for o in p.orderBy[:i + 1]
+                    )
+    proof:
+        assert keys == [there(eval.of(o.expr, given.row, given.group)) for o in p.orderBy]
+        orderFoundOk = [eval.of(e, given.row, given.group) for e in orderExprs]
+        assert all(orderFoundOk[k] is Ok for k in range(len(orderFoundOk)))
+        firstWrongNone(orderFoundOk, 0)
+        assert firstWrong(orderFoundOk, 0) is None
+        assert [there(v) for v in orderFoundOk] == keys
+        assert valuesOf(orderExprs, given) == Ok([there(v) for v in orderFoundOk])
+        assert valuesOf(orderExprs, given) == Ok(keys)
+        assert line(p, given) == Ok(Line(values, keys))
+    return Ok(Line(values, keys))
+
+impl firstTrouble(items: List[Result[Line, eval.Trouble]], i: int) -> Option[eval.Trouble]:
+    if i < 0 or i >= len(items):
+        return None
+    mut at = i
+    while at < len(items):
+        invariant i <= at and at <= len(items)
+        invariant firstTrouble(items, i) == firstTrouble(items, at)
+        decreases len(items) - at
+        if items[at] is Err:
+            proof:
+                assert firstTrouble(items, at) == Some(items[at].why)
+            return Some(items[at].why)
+        proof:
+            assert firstTrouble(items, at) == firstTrouble(items, at + 1)
+        at += 1
+    proof:
+        assert firstTrouble(items, at) is None
+        assert firstTrouble(items, i) is None
+    return None
+
+impl onlyFirst(p: Plan, take lines: List[Line]) -> List[Line]:
+    proof:
+        given = lines
+    if not p.distinct:
+        proof:
+            assert onlyFirst(p, given) == given
+        return lines
+    mut hows: List[order.How] = []
+    hows.reserve(len(p.shown))
+    for i in range(len(p.shown)):
+        invariant 0 <= i and i <= len(p.shown)
+        invariant hows == [order.How(byOf(s.bound.shape), false) for s in p.shown[:i]]
+        hows.push(order.How(byOf(p.shown[i].bound.shape), false))
+    proof:
+        assert hows == [order.How(byOf(s.bound.shape), false) for s in p.shown]
+    mut work = lines
+    mut vals: List[List[record.Value]] = []
+    vals.reserve(len(work))
+    for i in range(len(work)):
+        invariant 0 <= i and i <= len(given)
+        invariant len(work) == len(given)
+        invariant all(work[k].keys == given[k].keys for k in range(len(work)))
+        invariant all(work[k].values == [] for k in range(i))
+        invariant all(work[k].values == given[k].values for k in range(i, len(work)))
+        invariant vals == [given[k].values for k in range(i)]
+        proof:
+            assert work[i].values == given[i].values
+            assert all(work[k].keys == given[k].keys for k in range(i + 1, len(work))):
+                pass
+        v = work[i].values.replace([])
+        proof:
+            assert v == given[i].values
+            assert work[i].values == []
+            assert all(work[k].values == given[k].values for k in range(i + 1, len(work))):
+                pass
+            assert all(work[k].keys == given[k].keys for k in range(len(work))):
+                pass
+        vals.push(v)
+        proof:
+            assert vals == [given[k].values for k in range(i + 1)]
+    proof:
+        assert vals == [l.values for l in given]
+        assert all(work[k].keys == given[k].keys for k in range(len(work)))
+    kept = order.firsts(vals, hows)
+    proof:
+        assert kept == order.firsts([l.values for l in given], hows)
+    mut where: List[int] = []
+    where.reserve(len(work))
+    for k in range(len(work)):
+        invariant 0 <= k and k <= len(given)
+        invariant where == [-1 for x in range(k)]
+        invariant len(where) == k
+        where.push(-1)
+    proof:
+        assert where == [-1 for x in range(len(given))]
+        assert len(where) == len(given)
+    mut out: List[Line] = []
+    out.reserve(len(kept))
+    for k in range(len(kept)):
+        invariant 0 <= k and k <= len(kept)
+        invariant len(where) == len(given)
+        invariant len(work) == len(given) and len(vals) == len(given)
+        invariant out == [given[kept[j]] for j in range(k) if 0 <= kept[j] < len(given)]
+        invariant all(
+            where[x] < 0 or 0 <= where[x] < len(out) and out[where[x]] == given[x]
+            for x in range(len(given))
+        )
+        invariant all(
+            not (where[x] < 0) or work[x].keys == given[x].keys for x in range(len(given))
+        )
+        invariant all(not (where[x] < 0) or vals[x] == given[x].values for x in range(len(given)))
+        invariant all(not (where[x] < 0) or work[x].values == [] for x in range(len(given)))
+        i = kept[k]
+        if 0 <= i and i < len(work):
+            proof:
+                assert where[i] < 0 or 0 <= where[i] < len(out) and out[where[i]] == given[i]
+                if where[i] < 0:
+                    assert work[i].keys == given[i].keys
+                    assert vals[i] == given[i].values
+                    assert work[i].values == []
+                else:
+                    assert out[where[i]] == given[i]
+            proof:
+                oldWhere = where
+                oldOut = out
+                oldWork = work
+                oldVals = vals
+                assert all(
+                    oldWhere[x] < 0
+                        or 0 <= oldWhere[x] < len(oldOut) and oldOut[oldWhere[x]] == given[x]
+                    for x in range(len(given))
+                )
+                assert all(
+                    not (oldWhere[x] < 0) or oldWork[x].keys == given[x].keys
+                    for x in range(len(given))
+                )
+                assert all(
+                    not (oldWhere[x] < 0) or oldVals[x] == given[x].values
+                    for x in range(len(given))
+                )
+                assert all(
+                    not (oldWhere[x] < 0) or oldWork[x].values == [] for x in range(len(given))
+                )
+            if where[i] < 0:
+                v = vals[i].replace([])
+                proof:
+                    assert v == given[i].values
+                work[i].values = v
+                proof:
+                    assert work[i] == given[i]
+                line = work[i].replace(Line([], []))
+                proof:
+                    assert line == given[i]
+                where[i] = len(out)
+                out.push(line)
+                proof:
+                    assert out[where[i]] == given[i]
+                    assert where[i] < len(out)
+                    assert all(
+                        where[x] < 0 or 0 <= where[x] < len(out) and out[where[x]] == given[x]
+                        for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            pass
+                        elif x == i:
+                            assert out[where[x]] == given[x]
+                        else:
+                            assert where[x] == oldWhere[x]
+                            assert 0 <= oldWhere[x] < len(oldOut)
+                            assert out[where[x]] == oldOut[oldWhere[x]]
+                            assert oldOut[oldWhere[x]] == given[x]
+                    assert all(
+                        not (where[x] < 0) or work[x].keys == given[x].keys
+                        for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            assert x != i
+                            assert work[x] == oldWork[x]
+                            assert work[x].keys == given[x].keys
+                        else:
+                            pass
+                    assert all(
+                        not (where[x] < 0) or vals[x] == given[x].values for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            assert x != i
+                            assert vals[x] == oldVals[x]
+                            assert vals[x] == given[x].values
+                        else:
+                            pass
+                    assert all(
+                        not (where[x] < 0) or work[x].values == [] for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            assert x != i
+                            assert work[x] == oldWork[x]
+                            assert work[x].values == []
+                        else:
+                            pass
+            else:
+                line = out[where[i]].clone()
+                proof:
+                    assert line == given[i]
+                out.push(line)
+                proof:
+                    assert all(
+                        where[x] < 0 or 0 <= where[x] < len(out) and out[where[x]] == given[x]
+                        for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            pass
+                        else:
+                            assert where[x] == oldWhere[x]
+                            assert out[where[x]] == oldOut[oldWhere[x]]
+                            assert oldOut[oldWhere[x]] == given[x]
+                    assert all(
+                        not (where[x] < 0) or work[x].keys == given[x].keys
+                        for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            assert work[x] == oldWork[x]
+                            assert work[x].keys == given[x].keys
+                        else:
+                            pass
+                    assert all(
+                        not (where[x] < 0) or vals[x] == given[x].values for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            assert vals[x] == oldVals[x]
+                            assert vals[x] == given[x].values
+                        else:
+                            pass
+                    assert all(
+                        not (where[x] < 0) or work[x].values == [] for x in range(len(given))
+                    ):
+                        if where[x] < 0:
+                            assert work[x] == oldWork[x]
+                            assert work[x].values == []
+                        else:
+                            pass
+            proof:
+                assert out == [given[kept[j]] for j in range(k + 1) if 0 <= kept[j] < len(given)]
+        else:
+            proof:
+                assert out == [given[kept[j]] for j in range(k + 1) if 0 <= kept[j] < len(given)]
+    proof:
+        assert out == [given[i] for i in kept if 0 <= i < len(given)]
+        assert onlyFirst(p, given) == out
+    return out
+
+proof firstOfNone(items: List[Result[List[record.Value], eval.Trouble]], i: int):
+    require 0 <= i <= len(items) and all(items[k] is Ok for k in range(i, len(items)))
+    ensure firstOf(items, i) is None
+    decreases len(items) - i
+    if i < len(items):
+        assert firstOf(items, i) == firstOf(items, i + 1)
+        firstOfNone(items, i + 1)
+
+proof firstOfAt(
+    items: List[Result[List[record.Value], eval.Trouble]], i: int, at: int, why: eval.Trouble
+):
+    require 0 <= i <= at < len(items)
+    require all(items[k] is Ok for k in range(i, at))
+    require items[at] is Err and items[at].why == why
+    ensure firstOf(items, i) == Some(why)
+    decreases at - i
+    if i < at:
+        assert firstOf(items, i) == firstOf(items, i + 1)
+        firstOfAt(items, i + 1, at, why)
+    else:
+        assert firstOf(items, i) == Some(why)
+
+proof sliceOne[T](xs: List[T], i: int):
+    require 0 <= i < len(xs)
+    ensure xs[i:i + 1] == [xs[i]]
+    pass
