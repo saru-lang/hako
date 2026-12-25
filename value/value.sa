@@ -5,127 +5,29 @@ use std.math.bits
 use std.strconv
 use std.strings
 
-impl spacesEnd(s: Bytes, i: int) -> end: int:
-    if i < 0 or i >= len(s):
-        return i
-    mut at = i
-    while at < len(s) and isSpace(s[at]):
-        invariant 0 <= i and i <= at and at <= len(s)
-        invariant spacesEnd(s, i) == spacesEnd(s, at)
-        decreases len(s) - at
+impl leading(s: Bytes) -> Leading:
+    from = spacesEnd(s, 0)
+    end = numberEnd(s, from)
+    if end == from:
+        return Leading(record.Integer(0), false)
+    found = s[from:end]
+    alone = spacesEnd(s, end) >= len(s)
+    whole = wholeFits(found)
+    if whole is Some:
         proof:
-            assert spacesEnd(s, at) == spacesEnd(s, at + 1)
-        at += 1
+            assert wholeOf(found) is Some and least <= whole.value and whole.value <= most
+            assert whole.value == wholeOf(found).value
+        return Leading(record.Integer(whole.value), alone)
     proof:
-        assert spacesEnd(s, at) == at
-        assert spacesEnd(s, i) == at
-    return at
-
-impl digitsEnd(s: Bytes, i: int) -> end: int:
-    if i < 0 or i >= len(s):
-        return i
-    mut at = i
-    while at < len(s) and strconv.isDigit(s[at]):
-        invariant 0 <= i and i <= at and at <= len(s)
-        invariant digitsEnd(s, i) == digitsEnd(s, at)
-        decreases len(s) - at
-        proof:
-            assert digitsEnd(s, at) == digitsEnd(s, at + 1)
-        at += 1
-    proof:
-        assert digitsEnd(s, at) == at
-        assert digitsEnd(s, i) == at
-    return at
-
-impl zerosEnd(s: Bytes, i: int) -> end: int:
-    if i < 0 or i >= len(s):
-        return i
-    mut at = i
-    while at < len(s) and s[at] == '0':
-        invariant 0 <= i and i <= at and at <= len(s)
-        invariant zerosEnd(s, i) == zerosEnd(s, at)
-        decreases len(s) - at
-        proof:
-            assert zerosEnd(s, at) == zerosEnd(s, at + 1)
-        at += 1
-    proof:
-        assert zerosEnd(s, at) == at
-        assert zerosEnd(s, i) == at
-    return at
-
-impl signEnd(s: Bytes, i: int) -> end: int:
-    if 0 <= i and i < len(s) and (s[i] == '+' or s[i] == '-'):
-        return i + 1
-    return i
-
-fn readMagnitude(digits: Bytes) -> int:
-    require all(strconv.isDigit(c) for c in digits)
-    ensure result >= 0 and result == strconv.numberFirst(digits, len(digits)) and result <= most
-        or result == -1 and strconv.numberFirst(digits, len(digits)) == -least
-        or result == -2 and strconv.numberFirst(digits, len(digits)) > -least
-    mut state = 0
-    mut mag = 0
-    mut at = 0
-    proof:
-        assert strconv.numberFirst(digits, 0) == 0
-        assert 0 <= at and at <= len(digits)
-        assert state == 0 and mag == 0 and mag <= most
-    while at < len(digits):
-        invariant 0 <= at and at <= len(digits)
-        invariant state == 0 and mag == strconv.numberFirst(digits, at) and 0 <= mag and mag <= most
-            or state == -1 and strconv.numberFirst(digits, at) == -least
-            or state == -2 and strconv.numberFirst(digits, at) > -least
-        decreases len(digits) - at
-        d = digits[at] - '0'
-        proof:
-            assert strconv.isDigit(digits[at])
-            assert 0 <= d and d <= 9
-            assert strconv.numberFirst(digits, at + 1)
-                == strconv.numberFirst(digits, at) * 10 + d
-        if state == -1:
-            proof:
-                assert strconv.numberFirst(digits, at) == -least
-                assert strconv.numberFirst(digits, at + 1) > -least
-            state = -2
-        elif state == -2:
-            proof:
-                assert strconv.numberFirst(digits, at) > -least
-                assert strconv.numberFirst(digits, at + 1) > -least
-        else:
-            proof:
-                assert 0 <= mag and mag <= most
-            if mag > (most - d) // 10:
-                if mag == most // 10 and d == 8:
-                    proof:
-                        assert mag * 10 + d == -least
-                    state = -1
-                else:
-                    proof:
-                        assert mag * 10 + d > most
-                        assert mag * 10 + d != -least
-                        assert mag * 10 + d > -least
-                    state = -2
-            else:
-                proof:
-                    assert mag * 10 + d <= most
-                mag = mag * 10 + d
-        at += 1
-    proof:
-        if state == 0:
-            assert mag == strconv.numberFirst(digits, len(digits))
-        elif state == -1:
-            assert strconv.numberFirst(digits, len(digits)) == -least
-        else:
-            assert strconv.numberFirst(digits, len(digits)) > -least
-    if state == -1:
-        return -1
-    if state == -2:
-        return -2
-    return mag
+        assert wholeOf(found) is None or wholeOf(found).value < least or wholeOf(found).value > most
+    return Leading(record.Real(nearest(found)), alone)
 
 fn wholeFits(s: Bytes) -> Option[int]:
-    ensure result is Some and wholeOf(s) is Some and result.value == wholeOf(s).value
-            and least <= result.value and result.value <= most
+    ensure result is Some
+            and wholeOf(s) is Some
+            and result.value == wholeOf(s).value
+            and least <= result.value
+            and result.value <= most
         or result is None
             and (wholeOf(s) is None or wholeOf(s).value < least or wholeOf(s).value > most)
     from = signEnd(s, 0)
@@ -179,6 +81,598 @@ fn wholeFits(s: Bytes) -> Option[int]:
             assert strconv.numberFirst(digits, len(digits)) > most
         return None
     return Some(mag)
+
+fn readMagnitude(digits: Bytes) -> int:
+    require all(strconv.isDigit(c) for c in digits)
+    ensure result >= 0 and result == strconv.numberFirst(digits, len(digits)) and result <= most
+        or result == -1 and strconv.numberFirst(digits, len(digits)) == -least
+        or result == -2 and strconv.numberFirst(digits, len(digits)) > -least
+    mut state = 0
+    mut mag = 0
+    mut at = 0
+    proof:
+        assert strconv.numberFirst(digits, 0) == 0
+        assert 0 <= at and at <= len(digits)
+        assert state == 0 and mag == 0 and mag <= most
+    while at < len(digits):
+        invariant 0 <= at and at <= len(digits)
+        invariant state == 0 and mag == strconv.numberFirst(digits, at) and 0 <= mag and mag <= most
+            or state == -1 and strconv.numberFirst(digits, at) == -least
+            or state == -2 and strconv.numberFirst(digits, at) > -least
+        decreases len(digits) - at
+        d = digits[at] - '0'
+        proof:
+            assert strconv.isDigit(digits[at])
+            assert 0 <= d and d <= 9
+            assert strconv.numberFirst(digits, at + 1) == strconv.numberFirst(digits, at) * 10 + d
+        if state == -1:
+            proof:
+                assert strconv.numberFirst(digits, at) == -least
+                assert strconv.numberFirst(digits, at + 1) > -least
+            state = -2
+        elif state == -2:
+            proof:
+                assert strconv.numberFirst(digits, at) > -least
+                assert strconv.numberFirst(digits, at + 1) > -least
+        else:
+            proof:
+                assert 0 <= mag and mag <= most
+            if mag > (most - d) // 10:
+                if mag == most // 10 and d == 8:
+                    proof:
+                        assert mag * 10 + d == -least
+                    state = -1
+                else:
+                    proof:
+                        assert mag * 10 + d > most
+                        assert mag * 10 + d != -least
+                        assert mag * 10 + d > -least
+                    state = -2
+            else:
+                proof:
+                    assert mag * 10 + d <= most
+                mag = mag * 10 + d
+        at += 1
+    proof:
+        if state == 0:
+            assert mag == strconv.numberFirst(digits, len(digits))
+        elif state == -1:
+            assert strconv.numberFirst(digits, len(digits)) == -least
+        else:
+            assert strconv.numberFirst(digits, len(digits)) > -least
+    if state == -1:
+        return -1
+    if state == -2:
+        return -2
+    return mag
+
+impl spacesEnd(s: Bytes, i: int) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and isSpace(s[at]):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant spacesEnd(s, i) == spacesEnd(s, at)
+        decreases len(s) - at
+        proof:
+            assert spacesEnd(s, at) == spacesEnd(s, at + 1)
+        at += 1
+    proof:
+        assert spacesEnd(s, at) == at
+        assert spacesEnd(s, i) == at
+    return at
+
+impl signEnd(s: Bytes, i: int) -> end: int:
+    if 0 <= i and i < len(s) and (s[i] == '+' or s[i] == '-'):
+        return i + 1
+    return i
+
+impl digitsEnd(s: Bytes, i: int) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and strconv.isDigit(s[at]):
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant digitsEnd(s, i) == digitsEnd(s, at)
+        decreases len(s) - at
+        proof:
+            assert digitsEnd(s, at) == digitsEnd(s, at + 1)
+        at += 1
+    proof:
+        assert digitsEnd(s, at) == at
+        assert digitsEnd(s, i) == at
+    return at
+
+impl nearest(s: Bytes) -> float:
+    from = signEnd(s, 0)
+    point = digitsEnd(s, from)
+    mut part = point
+    if point < len(s) and s[point] == '.':
+        part = digitsEnd(s, point + 1)
+    proof:
+        assert from <= point and point <= part and part <= len(s)
+        assert part == (digitsEnd(s, point + 1) if point < len(s) and s[point] == '.' else point)
+    mut digits: Bytes = []
+    digits.append(s[from:point])
+    if part > point:
+        digits.append(s[point + 1:part])
+    proof:
+        assert digits == s[from:point] + (s[point + 1:part] if part > point else "")
+    zero = zerosEnd(digits, 0)
+    proof:
+        assert zero == zerosEnd(digits, 0)
+        assert 0 <= zero and zero <= len(digits)
+    rest = digits[zero:]
+    mut kept = rest[:0]
+    if len(rest) < 800:
+        kept = rest[:len(rest)]
+        proof:
+            assert rest[:len(rest)] == rest
+            assert rest[:800] == rest
+            assert kept == digits[zerosEnd(digits, 0):][:800]
+    else:
+        kept = rest[:800]
+        proof:
+            assert kept == digits[zerosEnd(digits, 0):][:800]
+    behind = len(digits) - zero - len(kept)
+    proof:
+        powerAtBounded(s, part)
+        assert -0x1000000000000 <= powerAt(s, part) and powerAt(s, part) <= 0x1000000000000
+        assert 0 <= zero and zero <= len(digits)
+        assert 0 <= len(kept) and len(kept) <= 800
+        assert 0 <= behind and behind <= len(digits)
+        assert len(digits) <= len(s) and len(s) <= 72057594037927936
+        assert 0 <= (part - point - 1 if part > point else 0)
+        assert (part - point - 1 if part > point else 0) <= len(s)
+        assert -9223372036854775808
+            <= powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
+        assert powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
+            <= 9223372036854775807
+    power = powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
+    proof:
+        assert kept == digits[zerosEnd(digits, 0):][:800]
+        assert behind == len(digits) - zerosEnd(digits, 0) - len(kept)
+        assert power == powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
+    mut size = 0.0
+    if kept != "":
+        proof:
+            assert len(kept) > 0
+            assert 0 < len(kept) and len(kept) <= 800
+        size = real.nearest(kept, power)
+    proof:
+        assert from == signEnd(s, 0)
+        assert point == digitsEnd(s, signEnd(s, 0))
+        assert part
+            == (
+                digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                    if digitsEnd(s, signEnd(s, 0)) < len(s)
+                        and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                    else digitsEnd(s, signEnd(s, 0))
+            )
+        assert digits == (s[from:point] + (s[point + 1:part] if part > point else ""))
+        assert s[from:point] == s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+        assert s[point + 1:part]
+            == s[
+                digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                    if digitsEnd(s, signEnd(s, 0)) < len(s)
+                        and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                    else digitsEnd(s, signEnd(s, 0))
+            ]
+        assert (part > point)
+            == (
+                (
+                    digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                        if digitsEnd(s, signEnd(s, 0)) < len(s)
+                            and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                        else digitsEnd(s, signEnd(s, 0))
+                )
+                    > digitsEnd(s, signEnd(s, 0))
+            )
+        assert digits
+            == (
+                s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                    + (
+                        s[
+                            digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                s, digitsEnd(s, signEnd(s, 0)) + 1
+                            )
+                                if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                    and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                else digitsEnd(s, signEnd(s, 0))
+                        ]
+                            if (
+                                digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                    if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                        and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                    else digitsEnd(s, signEnd(s, 0))
+                            )
+                                > digitsEnd(s, signEnd(s, 0))
+                            else ""
+                    )
+            )
+        assert kept
+            == (
+                s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                    + (
+                        s[
+                            digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                s, digitsEnd(s, signEnd(s, 0)) + 1
+                            )
+                                if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                    and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                else digitsEnd(s, signEnd(s, 0))
+                        ]
+                            if (
+                                digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                    if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                        and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                    else digitsEnd(s, signEnd(s, 0))
+                            )
+                                > digitsEnd(s, signEnd(s, 0))
+                            else ""
+                    )
+            )[
+                zerosEnd(
+                    s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                        + (
+                            s[
+                                digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                    s, digitsEnd(s, signEnd(s, 0)) + 1
+                                )
+                                    if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                        and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                    else digitsEnd(s, signEnd(s, 0))
+                            ]
+                                if (
+                                    digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                        if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                            and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                        else digitsEnd(s, signEnd(s, 0))
+                                )
+                                    > digitsEnd(s, signEnd(s, 0))
+                                else ""
+                        ),
+                    0
+                ):
+            ][:800]
+        assert size
+            == (
+                0.0
+                    if (
+                        s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                            + (
+                                s[
+                                    digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                        s, digitsEnd(s, signEnd(s, 0)) + 1
+                                    )
+                                        if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                            and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                        else digitsEnd(s, signEnd(s, 0))
+                                ]
+                                    if (
+                                        digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                            if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                            else digitsEnd(s, signEnd(s, 0))
+                                    )
+                                        > digitsEnd(s, signEnd(s, 0))
+                                    else ""
+                            )
+                    )[
+                        zerosEnd(
+                            s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                                + (
+                                    s[
+                                        digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                            s, digitsEnd(s, signEnd(s, 0)) + 1
+                                        )
+                                            if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                            else digitsEnd(s, signEnd(s, 0))
+                                    ]
+                                        if (
+                                            digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                                if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                    and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                                else digitsEnd(s, signEnd(s, 0))
+                                        )
+                                            > digitsEnd(s, signEnd(s, 0))
+                                        else ""
+                                ),
+                            0
+                        ):
+                    ][:800]
+                        == ""
+                    else real.nearest(
+                        (
+                            s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                                + (
+                                    s[
+                                        digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                            s, digitsEnd(s, signEnd(s, 0)) + 1
+                                        )
+                                            if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                            else digitsEnd(s, signEnd(s, 0))
+                                    ]
+                                        if (
+                                            digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                                if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                    and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                                else digitsEnd(s, signEnd(s, 0))
+                                        )
+                                            > digitsEnd(s, signEnd(s, 0))
+                                        else ""
+                                )
+                        )[
+                            zerosEnd(
+                                s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                                    + (
+                                        s[
+                                            digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                                s, digitsEnd(s, signEnd(s, 0)) + 1
+                                            )
+                                                if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                    and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                                else digitsEnd(s, signEnd(s, 0))
+                                        ]
+                                            if (
+                                                digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                                    if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                        and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                                    else digitsEnd(s, signEnd(s, 0))
+                                            )
+                                                > digitsEnd(s, signEnd(s, 0))
+                                            else ""
+                                    ),
+                                0
+                            ):
+                        ][:800],
+                        powerAt(
+                            s,
+                            digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                    and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                else digitsEnd(s, signEnd(s, 0))
+                        )
+                            + (
+                                len(
+                                    s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                                        + (
+                                            s[
+                                                digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                                    s, digitsEnd(s, signEnd(s, 0)) + 1
+                                                )
+                                                    if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                        and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                                    else digitsEnd(s, signEnd(s, 0))
+                                            ]
+                                                if (
+                                                    digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                                        if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                            and s[digitsEnd(s, signEnd(s, 0))]
+                                                                == '.'
+                                                        else digitsEnd(s, signEnd(s, 0))
+                                                )
+                                                    > digitsEnd(s, signEnd(s, 0))
+                                                else ""
+                                        )
+                                )
+                                    - zerosEnd(
+                                        s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                                            + (
+                                                s[
+                                                    digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                                        s, digitsEnd(s, signEnd(s, 0)) + 1
+                                                    )
+                                                        if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                            and s[digitsEnd(s, signEnd(s, 0))]
+                                                                == '.'
+                                                        else digitsEnd(s, signEnd(s, 0))
+                                                ]
+                                                    if (
+                                                        digitsEnd(
+                                                            s, digitsEnd(s, signEnd(s, 0)) + 1
+                                                        )
+                                                            if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                                and s[digitsEnd(s, signEnd(s, 0))]
+                                                                    == '.'
+                                                            else digitsEnd(s, signEnd(s, 0))
+                                                    )
+                                                        > digitsEnd(s, signEnd(s, 0))
+                                                    else ""
+                                            ),
+                                        0
+                                    )
+                                    - len(
+                                        (
+                                            s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                                                + (
+                                                    s[
+                                                        digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                                            s, digitsEnd(s, signEnd(s, 0)) + 1
+                                                        )
+                                                            if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                                and s[digitsEnd(s, signEnd(s, 0))]
+                                                                    == '.'
+                                                            else digitsEnd(s, signEnd(s, 0))
+                                                    ]
+                                                        if (
+                                                            digitsEnd(
+                                                                s, digitsEnd(s, signEnd(s, 0)) + 1
+                                                            )
+                                                                if digitsEnd(s, signEnd(s, 0))
+                                                                        < len(s)
+                                                                    and s[
+                                                                        digitsEnd(s, signEnd(s, 0))
+                                                                    ]
+                                                                        == '.'
+                                                                else digitsEnd(s, signEnd(s, 0))
+                                                        )
+                                                            > digitsEnd(s, signEnd(s, 0))
+                                                        else ""
+                                                )
+                                        )[
+                                            zerosEnd(
+                                                s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
+                                                    + (
+                                                        s[
+                                                            digitsEnd(s, signEnd(s, 0)) + 1:digitsEnd(
+                                                                s, digitsEnd(s, signEnd(s, 0)) + 1
+                                                            )
+                                                                if digitsEnd(s, signEnd(s, 0))
+                                                                        < len(s)
+                                                                    and s[
+                                                                        digitsEnd(s, signEnd(s, 0))
+                                                                    ]
+                                                                        == '.'
+                                                                else digitsEnd(s, signEnd(s, 0))
+                                                        ]
+                                                            if (
+                                                                digitsEnd(
+                                                                    s,
+                                                                    digitsEnd(s, signEnd(s, 0)) + 1
+                                                                )
+                                                                    if digitsEnd(s, signEnd(s, 0))
+                                                                            < len(s)
+                                                                        and s[
+                                                                            digitsEnd(
+                                                                                s, signEnd(s, 0)
+                                                                            )
+                                                                        ]
+                                                                            == '.'
+                                                                    else digitsEnd(s, signEnd(s, 0))
+                                                            )
+                                                                > digitsEnd(s, signEnd(s, 0))
+                                                            else ""
+                                                    ),
+                                                0
+                                            ):
+                                        ][:800]
+                                    )
+                            )
+                            - (
+                                (
+                                        digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                            if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                            else digitsEnd(s, signEnd(s, 0))
+                                    )
+                                        - digitsEnd(s, signEnd(s, 0))
+                                        - 1
+                                    if (
+                                        digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1)
+                                            if digitsEnd(s, signEnd(s, 0)) < len(s)
+                                                and s[digitsEnd(s, signEnd(s, 0))] == '.'
+                                            else digitsEnd(s, signEnd(s, 0))
+                                    )
+                                        > digitsEnd(s, signEnd(s, 0))
+                                    else 0
+                            )
+                    )
+            )
+    return -size if len(s) > 0 and s[0] == '-' else size
+
+impl zerosEnd(s: Bytes, i: int) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and s[at] == '0':
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant zerosEnd(s, i) == zerosEnd(s, at)
+        decreases len(s) - at
+        proof:
+            assert zerosEnd(s, at) == zerosEnd(s, at + 1)
+        at += 1
+    proof:
+        assert zerosEnd(s, at) == at
+        assert zerosEnd(s, i) == at
+    return at
+
+impl powerAt(s: Bytes, i: int) -> int:
+    if i < 0 or i >= len(s):
+        return 0
+    limit = 0x1000000000000
+    proof:
+        assert 0 <= limit and limit <= most
+    tail = s[i + 1:]
+    got = wholeToLimit(tail, limit)
+    proof:
+        assert tail == s[i + 1:]
+        assert got
+            == (
+                0
+                    if wholeOf(tail) is None
+                    else limit
+                    if wholeOf(tail).value > limit
+                    else -limit
+                    if wholeOf(tail).value < -limit
+                    else wholeOf(tail).value
+            )
+    return got
+
+fn wholeToLimit(s: Bytes, limit: int) -> int:
+    require 0 <= limit and limit <= most
+    ensure wholeOf(s) is None and result == 0
+        or wholeOf(s) is Some and result == limit and wholeOf(s).value > limit
+        or wholeOf(s) is Some and result == -limit and wholeOf(s).value < -limit
+        or wholeOf(s) is Some
+            and result == wholeOf(s).value
+            and -limit <= wholeOf(s).value
+            and wholeOf(s).value <= limit
+    from = signEnd(s, 0)
+    digits = s[from:]
+    if len(digits) == 0:
+        proof:
+            assert s[from:] == ""
+            assert wholeOf(s) is None
+        return 0
+    if digitsEnd(digits, 0) != len(digits):
+        proof:
+            assert wholeOf(s) is None
+        return 0
+    proof:
+        digitsEndMeansAll(digits, 0)
+        assert all(strconv.isDigit(c) for c in digits)
+        wholeOfDigits(s, from, digits)
+        assert wholeOf(s)
+            == Some(
+                -strconv.numberFirst(digits, len(digits))
+                    if s[0] == '-'
+                    else strconv.numberFirst(digits, len(digits))
+            )
+    mag = readMagnitude(digits)
+    if s[0] == '-':
+        if mag < 0:
+            proof:
+                assert strconv.numberFirst(digits, len(digits)) >= -least
+                assert -strconv.numberFirst(digits, len(digits)) <= least
+                assert -strconv.numberFirst(digits, len(digits)) < -limit
+            return -limit
+        proof:
+            assert mag == strconv.numberFirst(digits, len(digits))
+            assert mag >= 0
+        if mag > limit:
+            proof:
+                assert -mag < -limit
+            return -limit
+        proof:
+            assert -limit <= -mag and -mag <= limit
+        return -mag
+    if mag < 0:
+        proof:
+            assert strconv.numberFirst(digits, len(digits)) >= -least
+            assert strconv.numberFirst(digits, len(digits)) > most
+            assert strconv.numberFirst(digits, len(digits)) > limit
+        return limit
+    proof:
+        assert mag == strconv.numberFirst(digits, len(digits))
+        assert mag >= 0
+    if mag > limit:
+        return limit
+    proof:
+        assert -limit <= mag and mag <= limit
+    return mag
 
 impl textOf(v: record.Value) -> Bytes:
     match v:
@@ -316,6 +810,41 @@ impl zeros(n: int) -> Bytes:
         i += 1
     return out
 
+impl numberOf(v: record.Value) -> record.Value:
+    match v:
+        case Null:
+            return record.Null
+        case Integer(n):
+            return record.Integer(n)
+        case Real(x):
+            return record.Real(x)
+        case Text(s):
+            return leading(s).value.clone()
+        case Blob(s):
+            return leading(s).value.clone()
+
+impl integerOf(v: record.Value) -> n: int:
+    match v:
+        case Null:
+            return 0
+        case Integer(n):
+            return clamped(n)
+        case Real(x):
+            return truncated(x)
+        case Text(s):
+            return leadingWhole(s)
+        case Blob(s):
+            return leadingWhole(s)
+
+impl clamped(n: int) -> int:
+    proof:
+        assert -9223372036854775807 - 1 == least
+    if n < -9223372036854775807 - 1:
+        return -9223372036854775807 - 1
+    if n > most:
+        return most
+    return n
+
 impl truncated(x: float) -> int:
     wordU: u64 = float.bits(x)
     proof:
@@ -399,6 +928,92 @@ impl truncated(x: float) -> int:
         return -mag
     return mag
 
+impl leadingWhole(s: Bytes) -> int:
+    from = spacesEnd(s, 0)
+    signed = signEnd(s, from)
+    end = digitsEnd(s, signed)
+    proof:
+        assert from <= signed and signed <= end and end <= len(s)
+    part = s[from:end]
+    proof:
+        assert part == s[from:digitsEnd(s, signEnd(s, from))]
+    got = clampedWhole(part)
+    proof:
+        assert got == (0 if wholeOf(part) is None else clamped(wholeOf(part).value))
+        assert least <= got and got <= most
+    return got
+
+fn clampedWhole(s: Bytes) -> int:
+    ensure wholeOf(s) is None and result == 0
+        or wholeOf(s) is Some and result == clamped(wholeOf(s).value)
+    from = signEnd(s, 0)
+    digits = s[from:]
+    if len(digits) == 0:
+        proof:
+            assert s[from:] == ""
+            assert wholeOf(s) is None
+        return 0
+    if digitsEnd(digits, 0) != len(digits):
+        proof:
+            assert wholeOf(s) is None
+        return 0
+    proof:
+        digitsEndMeansAll(digits, 0)
+        assert all(strconv.isDigit(c) for c in digits)
+        wholeOfDigits(s, from, digits)
+        assert wholeOf(s)
+            == Some(
+                -strconv.numberFirst(digits, len(digits))
+                    if s[0] == '-'
+                    else strconv.numberFirst(digits, len(digits))
+            )
+    mag = readMagnitude(digits)
+    if s[0] == '-':
+        if mag < 0:
+            proof:
+                assert strconv.numberFirst(digits, len(digits)) >= -least
+                assert -strconv.numberFirst(digits, len(digits)) <= least
+                assert clamped(-strconv.numberFirst(digits, len(digits))) == least
+                assert -9223372036854775807 - 1 == least
+            return -9223372036854775807 - 1
+        proof:
+            assert mag == strconv.numberFirst(digits, len(digits))
+            assert mag <= most
+            assert -mag >= -most
+            assert -most > least
+            assert clamped(-mag) == -mag
+        return -mag
+    if mag < 0:
+        proof:
+            assert strconv.numberFirst(digits, len(digits)) >= -least
+            assert strconv.numberFirst(digits, len(digits)) > most
+            assert clamped(strconv.numberFirst(digits, len(digits))) == most
+        return most
+    proof:
+        assert mag == strconv.numberFirst(digits, len(digits))
+        assert mag <= most
+        assert clamped(mag) == mag
+    return mag
+
+impl cast(v: record.Value, to: Affinity) -> record.Value:
+    if v is Null:
+        return record.Null
+    match to:
+        case Raw:
+            if v is Blob:
+                return v.clone()
+            return record.Blob(textOf(v))
+        case Textual:
+            return record.Text(textOf(v))
+        case Numeric:
+            if v is Integer or v is Real:
+                return v.clone()
+            return shortened(numberOf(v))
+        case Whole:
+            return record.Integer(integerOf(v))
+        case Floating:
+            return floating(numberOf(v))
+
 impl shortened(v: record.Value) -> record.Value:
     copy = v.clone()
     match v:
@@ -463,6 +1078,38 @@ impl shortened(v: record.Value) -> record.Value:
             return copy
         case _:
             return copy
+
+impl floating(v: record.Value) -> record.Value:
+    match v:
+        case Integer(n):
+            return record.Real(float(clamped(n)))
+        case _:
+            return v.clone()
+
+impl kept(v: record.Value, by: Affinity) -> record.Value:
+    match by:
+        case Raw:
+            return v.clone()
+        case Textual:
+            if v is Integer or v is Real:
+                return record.Text(textOf(v))
+            return v.clone()
+        case Numeric:
+            return shortened(asNumber(v))
+        case Whole:
+            return shortened(asNumber(v))
+        case Floating:
+            return floating(asNumber(v))
+
+impl asNumber(v: record.Value) -> record.Value:
+    match v:
+        case Text(s):
+            found = leading(s)
+            if found.alone:
+                return found.value.clone()
+            return v.clone()
+        case _:
+            return v.clone()
 
 impl compare(a: record.Value, b: record.Value, by: Collation) -> int:
     ra = rank(a)
@@ -704,421 +1351,7 @@ impl bytesOf(v: record.Value) -> Bytes:
         case _:
             return ""
 
-impl joined(a: record.Value, b: record.Value) -> record.Value:
-    if a is Null or b is Null:
-        return record.Null
-    mut out = textOf(a)
-    out.append(textOf(b))
-    proof:
-        assert out == textOf(a) + textOf(b)
-    return record.Text(out)
-
-impl restEnd(s: Bytes, i: int) -> end: int:
-    if i < 0 or i >= len(s):
-        return i
-    mut at = i
-    while at < len(s) and 0x80 <= s[at] and s[at] < 0xc0:
-        invariant 0 <= i and i <= at and at <= len(s)
-        invariant restEnd(s, i) == restEnd(s, at)
-        decreases len(s) - at
-        proof:
-            assert restEnd(s, at) == restEnd(s, at + 1)
-        at += 1
-    proof:
-        assert restEnd(s, at) == at
-        assert restEnd(s, i) == at
-    return at
-
-impl setEnd(pattern: Bytes, p: int) -> end: Option[int]:
-    if p < 0 or p >= len(pattern):
-        return None
-    mut at = p
-    while at < len(pattern) and pattern[at] != ']':
-        invariant p <= at and at <= len(pattern)
-        invariant setEnd(pattern, p) == setEnd(pattern, at)
-        decreases len(pattern) - at
-        proof:
-            assert setEnd(pattern, at) == setEnd(pattern, at + 1)
-        at += 1
-    proof:
-        if at < len(pattern):
-            assert pattern[at] == ']'
-            assert setEnd(pattern, at) == Some(at)
-        else:
-            assert setEnd(pattern, at) == None
-        assert setEnd(pattern, p) == setEnd(pattern, at)
-    if at < len(pattern):
-        return Some(at)
-    return None
-
-impl isAmong(set_: Bytes, p: int, char: Bytes) -> bool:
-    mut at = p
-    while at < len(set_):
-        invariant p <= at and at <= len(set_)
-        invariant isAmong(set_, p, char) == isAmong(set_, at, char)
-        decreases len(set_) - at
-        end = charEnd(set_, at)
-        if end + 1 < len(set_) and set_[end] == '-':
-            to = charEnd(set_, end + 1)
-            if orderOfBytes(set_[at:end], char, 0) <= 0
-                    and orderOfBytes(char, set_[end + 1:to], 0) <= 0:
-                proof:
-                    assert isAmong(set_, at, char)
-                    assert isAmong(set_, p, char)
-                return true
-            proof:
-                assert isAmong(set_, at, char) == isAmong(set_, to, char)
-            at = to
-        else:
-            if set_[at:end] == char:
-                proof:
-                    assert isAmong(set_, at, char)
-                    assert isAmong(set_, p, char)
-                return true
-            proof:
-                assert isAmong(set_, at, char) == isAmong(set_, end, char)
-            at = end
-    proof:
-        assert isAmong(set_, at, char) == false
-        assert isAmong(set_, p, char) == false
-    return false
-
-fn clampedWhole(s: Bytes) -> int:
-    ensure wholeOf(s) is None and result == 0
-        or wholeOf(s) is Some and result == clamped(wholeOf(s).value)
-    from = signEnd(s, 0)
-    digits = s[from:]
-    if len(digits) == 0:
-        proof:
-            assert s[from:] == ""
-            assert wholeOf(s) is None
-        return 0
-    if digitsEnd(digits, 0) != len(digits):
-        proof:
-            assert wholeOf(s) is None
-        return 0
-    proof:
-        digitsEndMeansAll(digits, 0)
-        assert all(strconv.isDigit(c) for c in digits)
-        wholeOfDigits(s, from, digits)
-        assert wholeOf(s)
-            == Some(
-                -strconv.numberFirst(digits, len(digits))
-                    if s[0] == '-'
-                    else strconv.numberFirst(digits, len(digits))
-            )
-    mag = readMagnitude(digits)
-    if s[0] == '-':
-        if mag < 0:
-            proof:
-                assert strconv.numberFirst(digits, len(digits)) >= -least
-                assert -strconv.numberFirst(digits, len(digits)) <= least
-                assert clamped(-strconv.numberFirst(digits, len(digits))) == least
-                assert -9223372036854775807 - 1 == least
-            return -9223372036854775807 - 1
-        proof:
-            assert mag == strconv.numberFirst(digits, len(digits))
-            assert mag <= most
-            assert -mag >= -most
-            assert -most > least
-            assert clamped(-mag) == -mag
-        return -mag
-    if mag < 0:
-        proof:
-            assert strconv.numberFirst(digits, len(digits)) >= -least
-            assert strconv.numberFirst(digits, len(digits)) > most
-            assert clamped(strconv.numberFirst(digits, len(digits))) == most
-        return most
-    proof:
-        assert mag == strconv.numberFirst(digits, len(digits))
-        assert mag <= most
-        assert clamped(mag) == mag
-    return mag
-
-fn wholeToLimit(s: Bytes, limit: int) -> int:
-    require 0 <= limit and limit <= most
-    ensure wholeOf(s) is None and result == 0
-        or wholeOf(s) is Some and result == limit and wholeOf(s).value > limit
-        or wholeOf(s) is Some and result == -limit and wholeOf(s).value < -limit
-        or wholeOf(s) is Some and result == wholeOf(s).value
-            and -limit <= wholeOf(s).value and wholeOf(s).value <= limit
-    from = signEnd(s, 0)
-    digits = s[from:]
-    if len(digits) == 0:
-        proof:
-            assert s[from:] == ""
-            assert wholeOf(s) is None
-        return 0
-    if digitsEnd(digits, 0) != len(digits):
-        proof:
-            assert wholeOf(s) is None
-        return 0
-    proof:
-        digitsEndMeansAll(digits, 0)
-        assert all(strconv.isDigit(c) for c in digits)
-        wholeOfDigits(s, from, digits)
-        assert wholeOf(s)
-            == Some(
-                -strconv.numberFirst(digits, len(digits))
-                    if s[0] == '-'
-                    else strconv.numberFirst(digits, len(digits))
-            )
-    mag = readMagnitude(digits)
-    if s[0] == '-':
-        if mag < 0:
-            proof:
-                assert strconv.numberFirst(digits, len(digits)) >= -least
-                assert -strconv.numberFirst(digits, len(digits)) <= least
-                assert -strconv.numberFirst(digits, len(digits)) < -limit
-            return -limit
-        proof:
-            assert mag == strconv.numberFirst(digits, len(digits))
-            assert mag >= 0
-        if mag > limit:
-            proof:
-                assert -mag < -limit
-            return -limit
-        proof:
-            assert -limit <= -mag and -mag <= limit
-        return -mag
-    if mag < 0:
-        proof:
-            assert strconv.numberFirst(digits, len(digits)) >= -least
-            assert strconv.numberFirst(digits, len(digits)) > most
-            assert strconv.numberFirst(digits, len(digits)) > limit
-        return limit
-    proof:
-        assert mag == strconv.numberFirst(digits, len(digits))
-        assert mag >= 0
-    if mag > limit:
-        return limit
-    proof:
-        assert -limit <= mag and mag <= limit
-    return mag
-
-impl powerAt(s: Bytes, i: int) -> int:
-    if i < 0 or i >= len(s):
-        return 0
-    limit = 0x1000000000000
-    proof:
-        assert 0 <= limit and limit <= most
-    tail = s[i + 1:]
-    got = wholeToLimit(tail, limit)
-    proof:
-        assert tail == s[i + 1:]
-        assert got
-            == (
-                0
-                    if wholeOf(tail) is None
-                    else limit
-                    if wholeOf(tail).value > limit
-                    else -limit
-                    if wholeOf(tail).value < -limit
-                    else wholeOf(tail).value
-            )
-    return got
-
-impl leadingWhole(s: Bytes) -> int:
-    from = spacesEnd(s, 0)
-    signed = signEnd(s, from)
-    end = digitsEnd(s, signed)
-    proof:
-        assert from <= signed and signed <= end and end <= len(s)
-    part = s[from:end]
-    proof:
-        assert part == s[from:digitsEnd(s, signEnd(s, from))]
-    got = clampedWhole(part)
-    proof:
-        assert got == (0 if wholeOf(part) is None else clamped(wholeOf(part).value))
-        assert least <= got and got <= most
-    return got
-
-impl nearest(s: Bytes) -> float:
-    from = signEnd(s, 0)
-    point = digitsEnd(s, from)
-    mut part = point
-    if point < len(s) and s[point] == '.':
-        part = digitsEnd(s, point + 1)
-    proof:
-        assert from <= point and point <= part and part <= len(s)
-        assert part
-            == (digitsEnd(s, point + 1) if point < len(s) and s[point] == '.' else point)
-    mut digits: Bytes = []
-    digits.append(s[from:point])
-    if part > point:
-        digits.append(s[point + 1:part])
-    proof:
-        assert digits == s[from:point] + (s[point + 1:part] if part > point else "")
-    zero = zerosEnd(digits, 0)
-    proof:
-        assert zero == zerosEnd(digits, 0)
-        assert 0 <= zero and zero <= len(digits)
-    rest = digits[zero:]
-    mut kept = rest[:0]
-    if len(rest) < 800:
-        kept = rest[:len(rest)]
-        proof:
-            assert rest[:len(rest)] == rest
-            assert rest[:800] == rest
-            assert kept == digits[zerosEnd(digits, 0):][:800]
-    else:
-        kept = rest[:800]
-        proof:
-            assert kept == digits[zerosEnd(digits, 0):][:800]
-    behind = len(digits) - zero - len(kept)
-    proof:
-        powerAtBounded(s, part)
-        assert -0x1000000000000 <= powerAt(s, part) and powerAt(s, part) <= 0x1000000000000
-        assert 0 <= zero and zero <= len(digits)
-        assert 0 <= len(kept) and len(kept) <= 800
-        assert 0 <= behind and behind <= len(digits)
-        assert len(digits) <= len(s) and len(s) <= 72057594037927936
-        assert 0 <= (part - point - 1 if part > point else 0)
-        assert (part - point - 1 if part > point else 0) <= len(s)
-        assert -9223372036854775808 <= powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
-        assert powerAt(s, part) + behind - (part - point - 1 if part > point else 0) <= 9223372036854775807
-    power = powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
-    proof:
-        assert kept == digits[zerosEnd(digits, 0):][:800]
-        assert behind == len(digits) - zerosEnd(digits, 0) - len(kept)
-        assert power == powerAt(s, part) + behind - (part - point - 1 if part > point else 0)
-    mut size = 0.0
-    if kept != "":
-        proof:
-            assert len(kept) > 0
-            assert 0 < len(kept) and len(kept) <= 800
-        size = real.nearest(kept, power)
-    proof:
-        assert from == signEnd(s, 0)
-        assert point == digitsEnd(s, signEnd(s, 0))
-        assert part == (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))
-        assert digits == (s[from:point] + (s[point + 1:part] if part > point else ""))
-        assert s[from:point] == s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))]
-        assert s[point + 1:part] == s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))]
-        assert (part > point) == ((digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)))
-        assert digits == (s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else ""))
-        assert kept == (s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else ""))[zerosEnd((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else "")), 0):][:800]
-        assert size == (0.0 if (s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else ""))[zerosEnd((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else "")), 0):][:800] == "" else real.nearest((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else ""))[zerosEnd((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else "")), 0):][:800], powerAt(s, (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))) + (len((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else ""))) - zerosEnd((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else "")), 0) - len((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else ""))[zerosEnd((s[signEnd(s, 0):digitsEnd(s, signEnd(s, 0))] + (s[digitsEnd(s, signEnd(s, 0)) + 1:(digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0)))] if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else "")), 0):][:800])) - ((digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) - digitsEnd(s, signEnd(s, 0)) - 1 if (digitsEnd(s, digitsEnd(s, signEnd(s, 0)) + 1) if digitsEnd(s, signEnd(s, 0)) < len(s) and s[digitsEnd(s, signEnd(s, 0))] == '.' else digitsEnd(s, signEnd(s, 0))) > digitsEnd(s, signEnd(s, 0)) else 0)))
-    return -size if len(s) > 0 and s[0] == '-' else size
-
-impl leading(s: Bytes) -> Leading:
-    from = spacesEnd(s, 0)
-    end = numberEnd(s, from)
-    if end == from:
-        return Leading(record.Integer(0), false)
-    found = s[from:end]
-    alone = spacesEnd(s, end) >= len(s)
-    whole = wholeFits(found)
-    if whole is Some:
-        proof:
-            assert wholeOf(found) is Some and least <= whole.value and whole.value <= most
-            assert whole.value == wholeOf(found).value
-        return Leading(record.Integer(whole.value), alone)
-    proof:
-        assert wholeOf(found) is None or wholeOf(found).value < least or wholeOf(found).value > most
-    return Leading(record.Real(nearest(found)), alone)
-
-impl clamped(n: int) -> int:
-    proof:
-        assert -9223372036854775807 - 1 == least
-    if n < -9223372036854775807 - 1:
-        return -9223372036854775807 - 1
-    if n > most:
-        return most
-    return n
-
-impl numberOf(v: record.Value) -> record.Value:
-    match v:
-        case Null:
-            return record.Null
-        case Integer(n):
-            return record.Integer(n)
-        case Real(x):
-            return record.Real(x)
-        case Text(s):
-            return leading(s).value.clone()
-        case Blob(s):
-            return leading(s).value.clone()
-
-impl integerOf(v: record.Value) -> n: int:
-    match v:
-        case Null:
-            return 0
-        case Integer(n):
-            return clamped(n)
-        case Real(x):
-            return truncated(x)
-        case Text(s):
-            return leadingWhole(s)
-        case Blob(s):
-            return leadingWhole(s)
-
-impl floatOf(v: record.Value) -> float:
-    match numberOf(v):
-        case Integer(n):
-            return float(clamped(n))
-        case Real(x):
-            return x
-        case _:
-            return 0.0
-
-impl floating(v: record.Value) -> record.Value:
-    match v:
-        case Integer(n):
-            return record.Real(float(clamped(n)))
-        case _:
-            return v.clone()
-
-impl asNumber(v: record.Value) -> record.Value:
-    match v:
-        case Text(s):
-            found = leading(s)
-            if found.alone:
-                return found.value.clone()
-            return v.clone()
-        case _:
-            return v.clone()
-
-impl cast(v: record.Value, to: Affinity) -> record.Value:
-    if v is Null:
-        return record.Null
-    match to:
-        case Raw:
-            if v is Blob:
-                return v.clone()
-            return record.Blob(textOf(v))
-        case Textual:
-            return record.Text(textOf(v))
-        case Numeric:
-            if v is Integer or v is Real:
-                return v.clone()
-            return shortened(numberOf(v))
-        case Whole:
-            return record.Integer(integerOf(v))
-        case Floating:
-            return floating(numberOf(v))
-
-impl kept(v: record.Value, by: Affinity) -> record.Value:
-    match by:
-        case Raw:
-            return v.clone()
-        case Textual:
-            if v is Integer or v is Real:
-                return record.Text(textOf(v))
-            return v.clone()
-        case Numeric:
-            return shortened(asNumber(v))
-        case Whole:
-            return shortened(asNumber(v))
-        case Floating:
-            return floating(asNumber(v))
-
-impl sides(
-    a: record.Value,
-    ofA: Option[Affinity],
-    b: record.Value,
-    ofB: Option[Affinity]
-) -> Sides:
+impl sides(a: record.Value, ofA: Option[Affinity], b: record.Value, ofB: Option[Affinity]) -> Sides:
     if isNumeric(ofA) or isNumeric(ofB):
         return Sides(asNumber(a), asNumber(b))
     if ofA == Some(Textual) and ofB is None or ofA is None and ofB == Some(Textual):
@@ -1136,6 +1369,189 @@ impl truth(v: record.Value) -> Option[bool]:
             return Some(w != 0)
         case _:
             return None
+
+impl compute(how: Sum, a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    x = numberOf(a)
+    y = numberOf(b)
+    if how is Remainder:
+        by = integerOf(b)
+        if by == 0:
+            return record.Null
+        left = cutRemainder(integerOf(a), by)
+        if x is Integer and y is Integer:
+            return record.Integer(left)
+        return record.Real(float(left))
+    if x is Integer and y is Integer:
+        ix = integerOf(x)
+        iy = integerOf(y)
+        if how is Divide and iy == 0:
+            proof:
+                assert wholeResult(Divide, ix, iy) is None
+            return record.Null
+        proof:
+            assert not (how is Remainder)
+            assert not (how is Divide) or iy != 0
+        found = wholeOpFits(how, ix, iy)
+        if found is Some:
+            proof:
+                assert least <= found.value and found.value <= most
+                assert wholeResult(how, ix, iy) is Some
+                assert found.value == wholeResult(how, ix, iy).value
+            return record.Integer(found.value)
+        proof:
+            assert wholeResult(how, ix, iy) is Some
+            assert wholeResult(how, ix, iy).value < least or wholeResult(how, ix, iy).value > most
+    return realResult(how, floatOf(x), floatOf(y))
+
+fn wholeOpFits(how: Sum, x: int, y: int) -> Option[int]:
+    require not (how is Remainder) and (not (how is Divide) or y != 0)
+    ensure result is Some
+            and least <= result.value
+            and result.value <= most
+            and wholeResult(how, x, y) is Some
+            and result.value == wholeResult(how, x, y).value
+        or result is None
+            and wholeResult(how, x, y) is Some
+            and (wholeResult(how, x, y).value < least or wholeResult(how, x, y).value > most)
+    if how is Add:
+        mut bx = big.Int.of(x)
+        by = big.Int.of(y)
+        bx.add(by)
+        proof:
+            assert wholeResult(Add, x, y) == Some(x + y)
+            assert bx == x + y
+        return fitsBig(bx)
+    if how is Subtract:
+        mut bx = big.Int.of(x)
+        by = big.Int.of(y)
+        bx.sub(by)
+        proof:
+            assert wholeResult(Subtract, x, y) == Some(x - y)
+            assert bx == x - y
+        return fitsBig(bx)
+    if how is Multiply:
+        bx = big.Int.of(x)
+        by = big.Int.of(y)
+        p = big.product(bx, by)
+        proof:
+            assert wholeResult(Multiply, x, y) == Some(x * y)
+            assert p == x * y
+        return fitsBig(p)
+    proof:
+        assert how is Divide
+        assert wholeResult(Divide, x, y) == Some(cutQuotient(x, y))
+    mut bx = big.Int.of(x)
+    mut by = big.Int.of(y)
+    if bx.sign() < 0:
+        bx.negate()
+    if by.sign() < 0:
+        by.negate()
+    proof:
+        assert bx == real.magnitude(x)
+        assert by == real.magnitude(y)
+        assert by > 0
+    d = big.divide(bx, by)
+    proof:
+        assert bx == d.quotient * by + d.rest
+        assert 0 <= d.rest and d.rest < by
+        bits.divided(bx, by, d.quotient, d.rest)
+        assert d.quotient == real.magnitude(x) // real.magnitude(y)
+    mut q = d.quotient.clone()
+    if (x < 0) != (y < 0):
+        q.negate()
+        proof:
+            assert q == -(real.magnitude(x) // real.magnitude(y))
+    else:
+        proof:
+            assert q == real.magnitude(x) // real.magnitude(y)
+    proof:
+        assert q == cutQuotient(x, y)
+    return fitsBig(q)
+
+fn fitsBig(q: big.Int) -> Option[int]:
+    ensure result is Some and result.value == q and least <= result.value and result.value <= most
+        or result is None and (q < least or q > most)
+    return q.value()
+
+impl cutRemainder(x: int, y: int) -> n: int:
+    proof:
+        assert -9223372036854775807 - 1 == least
+    if x == -9223372036854775807 - 1:
+        if y == -9223372036854775807 - 1:
+            proof:
+                assert real.magnitude(x) == 0x8000000000000000
+                assert real.magnitude(y) == 0x8000000000000000
+                assert real.magnitude(x) % real.magnitude(y) == 0
+            return 0
+        ay = -y if y < 0 else y
+        proof:
+            assert 0 < ay and ay <= 0x7fffffffffffffff
+            assert real.magnitude(x) == 0x8000000000000000
+            assert real.magnitude(y) == ay
+        ux: u64 = 0x8000000000000000
+        ayu: u64 = ay
+        rem: u64 = ux % ayu
+        r: int = rem
+        proof:
+            assert r == real.magnitude(x) % real.magnitude(y)
+            assert 0 <= r and r < ay
+            assert -r >= -0x7fffffffffffffff and -r <= 0
+            assert -r >= least and -r <= most
+        return -r
+    ax = -x if x < 0 else x
+    proof:
+        assert 0 <= ax and ax <= 0x7fffffffffffffff
+        assert real.magnitude(x) == ax
+    if y == -9223372036854775807 - 1:
+        proof:
+            assert real.magnitude(y) == 0x8000000000000000
+            assert ax < 0x8000000000000000
+            bits.divided(ax, 0x8000000000000000, 0, ax)
+            assert real.magnitude(x) % real.magnitude(y) == ax
+        return x
+    ay = -y if y < 0 else y
+    proof:
+        assert 0 < ay and ay <= 0x7fffffffffffffff
+        assert real.magnitude(y) == ay
+    r = ax % ay
+    proof:
+        assert r == real.magnitude(x) % real.magnitude(y)
+        assert 0 <= r and r < ay
+        assert r <= 0x7fffffffffffffff
+    if x < 0:
+        proof:
+            assert -r >= -0x7fffffffffffffff and -r <= 0
+            assert -r >= least and -r <= most
+        return -r
+    return r
+
+impl realResult(how: Sum, x: float, y: float) -> record.Value:
+    match how:
+        case Add:
+            return realOf(x + y)
+        case Subtract:
+            return realOf(x - y)
+        case Multiply:
+            return realOf(x * y)
+        case Divide:
+            proof:
+                worthZero(y)
+            if float.bits(y) % 0x8000000000000000 == 0:
+                return record.Null
+            return realOf(x / y)
+        case Remainder:
+            return record.Null
+
+impl floatOf(v: record.Value) -> float:
+    match numberOf(v):
+        case Integer(n):
+            return float(clamped(n))
+        case Real(x):
+            return x
+        case _:
+            return 0.0
 
 impl negated(v: record.Value) -> record.Value:
     if v is Null:
@@ -1175,6 +1591,58 @@ impl inverted(v: record.Value) -> record.Value:
         assert -n - 1 >= least and -n - 1 <= most
     return record.Integer(-n - 1)
 
+impl onBits(how: Bits, a: record.Value, b: record.Value) -> record.Value:
+    if a is Null or b is Null:
+        return record.Null
+    x = integerOf(a)
+    y = integerOf(b)
+    match how:
+        case And:
+            ux = unsigned(x)
+            uy = unsigned(y)
+            v = ux & uy
+            proof:
+                assert ux == unsigned(x) and uy == unsigned(y)
+                assert v == unsigned(x) & unsigned(y)
+            return record.Integer(fromUnsigned(v))
+        case Or:
+            ux = unsigned(x)
+            uy = unsigned(y)
+            v = ux | uy
+            proof:
+                assert ux == unsigned(x) and uy == unsigned(y)
+                assert v == unsigned(x) | unsigned(y)
+            return record.Integer(fromUnsigned(v))
+        case ShiftLeft:
+            return record.Integer(shifted(x, y))
+        case ShiftRight:
+            proof:
+                assert -9223372036854775807 - 1 == least
+            if y == -9223372036854775807 - 1:
+                proof:
+                    assert -y == 0x8000000000000000
+                    assert shifted(x, -y) == 0
+                return record.Integer(0)
+            proof:
+                assert y > -9223372036854775807 - 1
+                assert -y >= -9223372036854775807 and -y <= 9223372036854775807
+            return record.Integer(shifted(x, -y))
+
+fn fromUnsigned(u: u64) -> int:
+    ensure result == signed(u)
+    if u < 0x8000000000000000:
+        proof:
+            assert 0 <= u and u < 0x8000000000000000
+            assert signed(u) == u
+        return u
+    above: int = u - 0x8000000000000000
+    proof:
+        assert 0 <= above and above <= 0x7fffffffffffffff
+        assert above - most - 1 >= -9223372036854775807 - 1
+        assert above - most - 1 == u - 0x10000000000000000
+        assert signed(u) == above - most - 1
+    return above - most - 1
+
 impl signed(x: int) -> int:
     proof:
         assert x < 0x8000000000000000
@@ -1193,20 +1661,6 @@ impl unsigned(x: int) -> u64:
     mu: u64 = m
     return 0xffffffffffffffff - mu
 
-fn fromUnsigned(u: u64) -> int:
-    ensure result == signed(u)
-    if u < 0x8000000000000000:
-        proof:
-            assert 0 <= u and u < 0x8000000000000000
-            assert signed(u) == u
-        return u
-    above: int = u - 0x8000000000000000
-    proof:
-        assert 0 <= above and above <= 0x7fffffffffffffff
-        assert above - most - 1 >= -9223372036854775807 - 1
-        assert above - most - 1 == u - 0x10000000000000000
-        assert signed(u) == above - most - 1
-    return above - most - 1
 impl shifted(x: int, by: int) -> int:
     if by >= 64:
         return 0
@@ -1265,212 +1719,30 @@ impl shifted(x: int, by: int) -> int:
         return -(m // d) - 1
     return -1 if x < 0 else 0
 
-impl onBits(how: Bits, a: record.Value, b: record.Value) -> record.Value:
+impl joined(a: record.Value, b: record.Value) -> record.Value:
     if a is Null or b is Null:
         return record.Null
-    x = integerOf(a)
-    y = integerOf(b)
-    match how:
-        case And:
-            ux = unsigned(x)
-            uy = unsigned(y)
-            v = ux & uy
-            proof:
-                assert ux == unsigned(x) and uy == unsigned(y)
-                assert v == unsigned(x) & unsigned(y)
-            return record.Integer(fromUnsigned(v))
-        case Or:
-            ux = unsigned(x)
-            uy = unsigned(y)
-            v = ux | uy
-            proof:
-                assert ux == unsigned(x) and uy == unsigned(y)
-                assert v == unsigned(x) | unsigned(y)
-            return record.Integer(fromUnsigned(v))
-        case ShiftLeft:
-            return record.Integer(shifted(x, y))
-        case ShiftRight:
-            proof:
-                assert -9223372036854775807 - 1 == least
-            if y == -9223372036854775807 - 1:
-                proof:
-                    assert -y == 0x8000000000000000
-                    assert shifted(x, -y) == 0
-                return record.Integer(0)
-            proof:
-                assert y > -9223372036854775807 - 1
-                assert -y >= -9223372036854775807 and -y <= 9223372036854775807
-            return record.Integer(shifted(x, -y))
+    mut out = textOf(a)
+    out.append(textOf(b))
+    proof:
+        assert out == textOf(a) + textOf(b)
+    return record.Text(out)
 
-impl cutRemainder(x: int, y: int) -> n: int:
+impl restEnd(s: Bytes, i: int) -> end: int:
+    if i < 0 or i >= len(s):
+        return i
+    mut at = i
+    while at < len(s) and 0x80 <= s[at] and s[at] < 0xc0:
+        invariant 0 <= i and i <= at and at <= len(s)
+        invariant restEnd(s, i) == restEnd(s, at)
+        decreases len(s) - at
+        proof:
+            assert restEnd(s, at) == restEnd(s, at + 1)
+        at += 1
     proof:
-        assert -9223372036854775807 - 1 == least
-    if x == -9223372036854775807 - 1:
-        if y == -9223372036854775807 - 1:
-            proof:
-                assert real.magnitude(x) == 0x8000000000000000
-                assert real.magnitude(y) == 0x8000000000000000
-                assert real.magnitude(x) % real.magnitude(y) == 0
-            return 0
-        ay = -y if y < 0 else y
-        proof:
-            assert 0 < ay and ay <= 0x7fffffffffffffff
-            assert real.magnitude(x) == 0x8000000000000000
-            assert real.magnitude(y) == ay
-        ux: u64 = 0x8000000000000000
-        ayu: u64 = ay
-        rem: u64 = ux % ayu
-        r: int = rem
-        proof:
-            assert r == real.magnitude(x) % real.magnitude(y)
-            assert 0 <= r and r < ay
-            assert -r >= -0x7fffffffffffffff and -r <= 0
-            assert -r >= least and -r <= most
-        return -r
-    ax = -x if x < 0 else x
-    proof:
-        assert 0 <= ax and ax <= 0x7fffffffffffffff
-        assert real.magnitude(x) == ax
-    if y == -9223372036854775807 - 1:
-        proof:
-            assert real.magnitude(y) == 0x8000000000000000
-            assert ax < 0x8000000000000000
-            bits.divided(ax, 0x8000000000000000, 0, ax)
-            assert real.magnitude(x) % real.magnitude(y) == ax
-        return x
-    ay = -y if y < 0 else y
-    proof:
-        assert 0 < ay and ay <= 0x7fffffffffffffff
-        assert real.magnitude(y) == ay
-    r = ax % ay
-    proof:
-        assert r == real.magnitude(x) % real.magnitude(y)
-        assert 0 <= r and r < ay
-        assert r <= 0x7fffffffffffffff
-    if x < 0:
-        proof:
-            assert -r >= -0x7fffffffffffffff and -r <= 0
-            assert -r >= least and -r <= most
-        return -r
-    return r
-
-fn fitsBig(q: big.Int) -> Option[int]:
-    ensure result is Some and result.value == q and least <= result.value and result.value <= most
-        or result is None and (q < least or q > most)
-    return q.value()
-
-fn wholeOpFits(how: Sum, x: int, y: int) -> Option[int]:
-    require not (how is Remainder) and (not (how is Divide) or y != 0)
-    ensure result is Some and least <= result.value and result.value <= most
-            and wholeResult(how, x, y) is Some and result.value == wholeResult(how, x, y).value
-        or result is None and wholeResult(how, x, y) is Some
-            and (wholeResult(how, x, y).value < least or wholeResult(how, x, y).value > most)
-    if how is Add:
-        mut bx = big.Int.of(x)
-        by = big.Int.of(y)
-        bx.add(by)
-        proof:
-            assert wholeResult(Add, x, y) == Some(x + y)
-            assert bx == x + y
-        return fitsBig(bx)
-    if how is Subtract:
-        mut bx = big.Int.of(x)
-        by = big.Int.of(y)
-        bx.sub(by)
-        proof:
-            assert wholeResult(Subtract, x, y) == Some(x - y)
-            assert bx == x - y
-        return fitsBig(bx)
-    if how is Multiply:
-        bx = big.Int.of(x)
-        by = big.Int.of(y)
-        p = big.product(bx, by)
-        proof:
-            assert wholeResult(Multiply, x, y) == Some(x * y)
-            assert p == x * y
-        return fitsBig(p)
-    proof:
-        assert how is Divide
-        assert wholeResult(Divide, x, y) == Some(cutQuotient(x, y))
-    mut bx = big.Int.of(x)
-    mut by = big.Int.of(y)
-    if bx.sign() < 0:
-        bx.negate()
-    if by.sign() < 0:
-        by.negate()
-    proof:
-        assert bx == real.magnitude(x)
-        assert by == real.magnitude(y)
-        assert by > 0
-    d = big.divide(bx, by)
-    proof:
-        assert bx == d.quotient * by + d.rest
-        assert 0 <= d.rest and d.rest < by
-        bits.divided(bx, by, d.quotient, d.rest)
-        assert d.quotient == real.magnitude(x) // real.magnitude(y)
-    mut q = d.quotient.clone()
-    if (x < 0) != (y < 0):
-        q.negate()
-        proof:
-            assert q == -(real.magnitude(x) // real.magnitude(y))
-    else:
-        proof:
-            assert q == real.magnitude(x) // real.magnitude(y)
-    proof:
-        assert q == cutQuotient(x, y)
-    return fitsBig(q)
-
-impl realResult(how: Sum, x: float, y: float) -> record.Value:
-    match how:
-        case Add:
-            return realOf(x + y)
-        case Subtract:
-            return realOf(x - y)
-        case Multiply:
-            return realOf(x * y)
-        case Divide:
-            proof:
-                worthZero(y)
-            if float.bits(y) % 0x8000000000000000 == 0:
-                return record.Null
-            return realOf(x / y)
-        case Remainder:
-            return record.Null
-
-impl compute(how: Sum, a: record.Value, b: record.Value) -> record.Value:
-    if a is Null or b is Null:
-        return record.Null
-    x = numberOf(a)
-    y = numberOf(b)
-    if how is Remainder:
-        by = integerOf(b)
-        if by == 0:
-            return record.Null
-        left = cutRemainder(integerOf(a), by)
-        if x is Integer and y is Integer:
-            return record.Integer(left)
-        return record.Real(float(left))
-    if x is Integer and y is Integer:
-        ix = integerOf(x)
-        iy = integerOf(y)
-        if how is Divide and iy == 0:
-            proof:
-                assert wholeResult(Divide, ix, iy) is None
-            return record.Null
-        proof:
-            assert not (how is Remainder)
-            assert not (how is Divide) or iy != 0
-        found = wholeOpFits(how, ix, iy)
-        if found is Some:
-            proof:
-                assert least <= found.value and found.value <= most
-                assert wholeResult(how, ix, iy) is Some
-                assert found.value == wholeResult(how, ix, iy).value
-            return record.Integer(found.value)
-        proof:
-            assert wholeResult(how, ix, iy) is Some
-            assert wholeResult(how, ix, iy).value < least or wholeResult(how, ix, iy).value > most
-    return realResult(how, floatOf(x), floatOf(y))
+        assert restEnd(s, at) == at
+        assert restEnd(s, i) == at
+    return at
 
 impl isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
     mut rows: List[List[int]] = []
@@ -1502,8 +1774,7 @@ impl isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
         invariant all(len(rows[k]) == len(s) + 1 for k in range(len(rows)))
         invariant all(
             all(
-                rows[len(pattern) - r][len(s) - u]
-                    == (1 if isLike(pattern, r, s, u, escape) else 0)
+                rows[len(pattern) - r][len(s) - u] == (1 if isLike(pattern, r, s, u, escape) else 0)
                 for u in range(len(s) + 1)
             )
             for r in range(q, len(pattern) + 1)
@@ -1571,10 +1842,14 @@ impl isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
                     val = 1 if prevRowP[len(s) - t] == 1 or newRow[len(s) - next] == 1 else 0
                     proof:
                         assert isLike(pattern, q, s, t, escape)
-                            == (isLike(pattern, end, s, t, escape)
-                                or t < len(s) and isLike(pattern, q, s, next, escape))
-                        assert prevRowP[len(s) - t] == (1 if isLike(pattern, end, s, t, escape) else 0)
-                        assert newRow[len(s) - next] == (1 if isLike(pattern, q, s, next, escape) else 0)
+                            == (
+                                isLike(pattern, end, s, t, escape)
+                                    or t < len(s) and isLike(pattern, q, s, next, escape)
+                            )
+                        assert prevRowP[len(s) - t]
+                            == (1 if isLike(pattern, end, s, t, escape) else 0)
+                        assert newRow[len(s) - next]
+                            == (1 if isLike(pattern, q, s, next, escape) else 0)
                         assert val == (1 if isLike(pattern, q, s, t, escape) else 0)
             else:
                 if t == len(s):
@@ -1593,8 +1868,10 @@ impl isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
                     val = 1 if ok and prevRowC[len(s) - next] == 1 else 0
                     proof:
                         assert isLike(pattern, q, s, t, escape)
-                            == ((part == "_" or isSameChar(part, s[t:next]))
-                                and isLike(pattern, end, s, next, escape))
+                            == (
+                                (part == "_" or isSameChar(part, s[t:next]))
+                                    and isLike(pattern, end, s, next, escape)
+                            )
                         assert prevRowC[len(s) - next]
                             == (1 if isLike(pattern, end, s, next, escape) else 0)
                         assert val == (1 if isLike(pattern, q, s, t, escape) else 0)
@@ -1627,8 +1904,7 @@ impl isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
     proof:
         assert all(
             all(
-                rows[len(pattern) - r][len(s) - u]
-                    == (1 if isLike(pattern, r, s, u, escape) else 0)
+                rows[len(pattern) - r][len(s) - u] == (1 if isLike(pattern, r, s, u, escape) else 0)
                 for u in range(len(s) + 1)
             )
             for r in range(p, len(pattern) + 1)
@@ -1637,8 +1913,7 @@ impl isLike(pattern: Bytes, p: int, s: Bytes, i: int, escape: Bytes) -> bool:
         assert 0 <= len(pattern) - p and len(pattern) - p < len(rows)
         assert len(rows[len(pattern) - p]) == len(s) + 1
         assert 0 <= len(s) - i and len(s) - i < len(s) + 1
-        assert rows[len(pattern) - p][len(s) - i]
-            == (1 if isLike(pattern, p, s, i, escape) else 0)
+        assert rows[len(pattern) - p][len(s) - i] == (1 if isLike(pattern, p, s, i, escape) else 0)
     return rows[len(pattern) - p][len(s) - i] == 1
 
 impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
@@ -1671,8 +1946,7 @@ impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
         invariant all(len(rows[k]) == len(s) + 1 for k in range(len(rows)))
         invariant all(
             all(
-                rows[len(pattern) - r][len(s) - u]
-                    == (1 if isGlob(pattern, r, s, u) else 0)
+                rows[len(pattern) - r][len(s) - u] == (1 if isGlob(pattern, r, s, u) else 0)
                 for u in range(len(s) + 1)
             )
             for r in range(q, len(pattern) + 1)
@@ -1699,8 +1973,7 @@ impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
                 if t == len(s):
                     val = 1 if prevStar[0] == 1 else 0
                     proof:
-                        assert isGlob(pattern, q, s, t)
-                            == isGlob(pattern, end, s, t)
+                        assert isGlob(pattern, q, s, t) == isGlob(pattern, end, s, t)
                         assert prevStar[0] == (1 if isGlob(pattern, end, s, t) else 0)
                         assert val == (1 if isGlob(pattern, q, s, t) else 0)
                 else:
@@ -1712,8 +1985,10 @@ impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
                     val = 1 if prevStar[len(s) - t] == 1 or newRow[len(s) - next] == 1 else 0
                     proof:
                         assert isGlob(pattern, q, s, t)
-                            == (isGlob(pattern, end, s, t)
-                                or t < len(s) and isGlob(pattern, q, s, next))
+                            == (
+                                isGlob(pattern, end, s, t)
+                                    or t < len(s) and isGlob(pattern, q, s, next)
+                            )
                         assert prevStar[len(s) - t] == (1 if isGlob(pattern, end, s, t) else 0)
                         assert newRow[len(s) - next] == (1 if isGlob(pattern, q, s, next) else 0)
                         assert val == (1 if isGlob(pattern, q, s, t) else 0)
@@ -1795,8 +2070,7 @@ impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
             assert all(len(rows[k]) == len(s) + 1 for k in range(len(rows)))
             assert all(
                 all(
-                    rows[len(pattern) - r][len(s) - u]
-                        == (1 if isGlob(pattern, r, s, u) else 0)
+                    rows[len(pattern) - r][len(s) - u] == (1 if isGlob(pattern, r, s, u) else 0)
                     for u in range(len(s) + 1)
                 )
                 for r in range(q, len(pattern) + 1)
@@ -1804,8 +2078,7 @@ impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
     proof:
         assert all(
             all(
-                rows[len(pattern) - r][len(s) - u]
-                    == (1 if isGlob(pattern, r, s, u) else 0)
+                rows[len(pattern) - r][len(s) - u] == (1 if isGlob(pattern, r, s, u) else 0)
                 for u in range(len(s) + 1)
             )
             for r in range(p, len(pattern) + 1)
@@ -1813,6 +2086,59 @@ impl isGlob(pattern: Bytes, p: int, s: Bytes, i: int) -> bool:
         assert 0 <= len(pattern) - p and len(pattern) - p < len(rows)
         assert len(rows[len(pattern) - p]) == len(s) + 1
         assert 0 <= len(s) - i and len(s) - i < len(s) + 1
-        assert rows[len(pattern) - p][len(s) - i]
-            == (1 if isGlob(pattern, p, s, i) else 0)
+        assert rows[len(pattern) - p][len(s) - i] == (1 if isGlob(pattern, p, s, i) else 0)
     return rows[len(pattern) - p][len(s) - i] == 1
+
+impl setEnd(pattern: Bytes, p: int) -> end: Option[int]:
+    if p < 0 or p >= len(pattern):
+        return None
+    mut at = p
+    while at < len(pattern) and pattern[at] != ']':
+        invariant p <= at and at <= len(pattern)
+        invariant setEnd(pattern, p) == setEnd(pattern, at)
+        decreases len(pattern) - at
+        proof:
+            assert setEnd(pattern, at) == setEnd(pattern, at + 1)
+        at += 1
+    proof:
+        if at < len(pattern):
+            assert pattern[at] == ']'
+            assert setEnd(pattern, at) == Some(at)
+        else:
+            assert setEnd(pattern, at) == None
+        assert setEnd(pattern, p) == setEnd(pattern, at)
+    if at < len(pattern):
+        return Some(at)
+    return None
+
+impl isAmong(set_: Bytes, p: int, char: Bytes) -> bool:
+    mut at = p
+    while at < len(set_):
+        invariant p <= at and at <= len(set_)
+        invariant isAmong(set_, p, char) == isAmong(set_, at, char)
+        decreases len(set_) - at
+        end = charEnd(set_, at)
+        if end + 1 < len(set_) and set_[end] == '-':
+            to = charEnd(set_, end + 1)
+            if orderOfBytes(set_[at:end], char, 0) <= 0
+                    and orderOfBytes(char, set_[end + 1:to], 0) <= 0:
+                proof:
+                    assert isAmong(set_, at, char)
+                    assert isAmong(set_, p, char)
+                return true
+            proof:
+                assert isAmong(set_, at, char) == isAmong(set_, to, char)
+            at = to
+        else:
+            if set_[at:end] == char:
+                proof:
+                    assert isAmong(set_, at, char)
+                    assert isAmong(set_, p, char)
+                return true
+            proof:
+                assert isAmong(set_, at, char) == isAmong(set_, end, char)
+            at = end
+    proof:
+        assert isAmong(set_, at, char) == false
+        assert isAmong(set_, p, char) == false
+    return false
