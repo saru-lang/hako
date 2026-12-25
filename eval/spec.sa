@@ -135,7 +135,13 @@ private fn hexFrom(s: Bytes, i: int, before: int) -> int:
     return hexFrom(s, i + 1, 16 * before + hexWorth(s[i]))
 
 private fn hexWorth(c: int) -> int:
-    return c - '0' if c <= '9' else c - 'A' + 10 if c <= 'F' else c - 'a' + 10
+    return c - '0'
+        if '0' <= c and c <= '9'
+        else c - 'A' + 10
+        if 'A' <= c and c <= 'F'
+        else c - 'a' + 10
+        if 'a' <= c and c <= 'f'
+        else 0
 
 private fn unary(op: sql.UnaryOp, v: record.Value) -> record.Value:
     match op:
