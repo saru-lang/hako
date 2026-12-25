@@ -1240,7 +1240,9 @@ impl shifted(x: int, by: int) -> int:
                 assert 0 <= x and x < bits.two(63)
                 bits.divided(x, bits.two(63), 0, x)
             return 0
-        d = bits.two(k)
+        proof:
+            assert 0 <= k and k <= 62
+        d = 1 << k
         proof:
             assert 1 <= d and d <= 0x4000000000000000
             assert d == bits.two(-by)

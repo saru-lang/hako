@@ -517,3 +517,11 @@ impl nearest(digits: Bytes, power: int) -> float:
         assert 0 < n and n < bits.two(3000)
         assert nearestTo(n, power) == nearestTo(strconv.number(digits), power)
     return nearestBig(n, power)
+
+impl worth(x: float) -> big.Int:
+    return worthBig(x)
+
+impl worthOfWhole(n: int) -> big.Int:
+    mut b = big.Int.of(n)
+    b.shiftLeft(1074)
+    return b
