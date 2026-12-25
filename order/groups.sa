@@ -1,0 +1,770 @@
+use record
+use std.slices
+use value
+
+impl groups(keys: List[List[record.Value]], hows: List[How]) -> List[List[int]]:
+    o = order(keys, hows)
+    mut out: List[List[int]] = []
+    mut i = 0
+    while i < len(o):
+        invariant 0 <= i <= len(o)
+        invariant all(0 <= n < len(keys) for n in o)
+        invariant out + groupsFrom(keys, hows, o, i) == groupsFrom(keys, hows, o, 0)
+        decreases len(o) - i
+        end = groupEnd(keys, hows, o, i + 1)
+        proof:
+            groupEndIsEnd(keys, hows, o, i)
+            assert i < end and end <= len(o)
+            assert o[i:end][0] == o[i]
+        out.push(o[i:end].own())
+        i = end
+    proof:
+        assert groupsFrom(keys, hows, o, i) == []
+        assert out == groupsFrom(keys, hows, o, 0)
+        assert groups(keys, hows) == groupsFrom(keys, hows, o, 0)
+    return out
+
+proof groupEndIsEnd(keys: List[List[record.Value]], hows: List[How], o: List[int], i: int):
+    require all(0 <= n < len(keys) for n in o) and 0 <= i < len(o)
+    ensure i < groupEnd(keys, hows, o, i + 1) and groupEnd(keys, hows, o, i + 1) <= len(o)
+    ensure all(
+        compare(keys[o[i]], keys[o[j]], hows, 0) == 0
+        for j in range(i, groupEnd(keys, hows, o, i + 1))
+    )
+    ensure groupEnd(keys, hows, o, i + 1) == len(o)
+        or compare(keys[o[i]], keys[o[groupEnd(keys, hows, o, i + 1)]], hows, 0) != 0
+    ensure groupEnd(keys, hows, o, i + 1) == len(o)
+        or compare(
+            keys[o[groupEnd(keys, hows, o, i + 1) - 1]],
+            keys[o[groupEnd(keys, hows, o, i + 1)]],
+            hows,
+            0
+        )
+            != 0
+    decreases len(o) - i
+    end = groupEnd(keys, hows, o, i + 1)
+    compareTurned(keys[o[i]], keys[o[i]], hows)
+    assert compare(keys[o[i]], keys[o[i]], hows, 0) == 0
+    if i + 1 >= len(o):
+        assert end == i + 1 and end == len(o)
+    elif compare(keys[o[i]], keys[o[i + 1]], hows, 0) != 0:
+        assert end == i + 1
+        assert compare(keys[o[i]], keys[o[end]], hows, 0) != 0
+    else:
+        assert compare(keys[o[i]], keys[o[i + 1]], hows, 0) == 0
+        assert end == groupEnd(keys, hows, o, i + 2)
+        groupEndIsEnd(keys, hows, o, i + 1)
+        assert i + 1 < end and end <= len(o)
+        assert all(compare(keys[o[i + 1]], keys[o[j]], hows, 0) == 0 for j in range(i + 1, end))
+        assert all(compare(keys[o[i]], keys[o[j]], hows, 0) == 0 for j in range(i + 1, end)):
+            compareSameOrder(keys[o[i]], keys[o[i + 1]], keys[o[j]], hows)
+        if end < len(o):
+            assert compare(keys[o[i + 1]], keys[o[end]], hows, 0) != 0
+            assert compare(keys[o[end - 1]], keys[o[end]], hows, 0) != 0
+            if compare(keys[o[i]], keys[o[end]], hows, 0) == 0:
+                compareTurned(keys[o[i]], keys[o[i + 1]], hows)
+                compareSameOrder(keys[o[i + 1]], keys[o[i]], keys[o[end]], hows)
+                assert false
+            assert compare(keys[o[i]], keys[o[end]], hows, 0) != 0
+
+proof compareSameOrder(
+    a: List[record.Value], b: List[record.Value], c: List[record.Value], hows: List[How]
+):
+    require compare(a, b, hows, 0) == 0 and compare(b, c, hows, 0) == 0
+    ensure compare(a, c, hows, 0) == 0
+    compareGoesOn(a, b, c, hows)
+    compareTurned(a, b, hows)
+    compareTurned(b, c, hows)
+    compareTurned(a, c, hows)
+    assert compare(b, a, hows, 0) == 0 and compare(c, b, hows, 0) == 0
+    compareGoesOn(c, b, a, hows)
+    assert compare(a, c, hows, 0) <= 0
+    assert compare(c, a, hows, 0) <= 0
+    assert compare(a, c, hows, 0) == 0
+
+impl groupEnd(keys: List[List[record.Value]], hows: List[How], o: List[int], i: int) -> int:
+    mut at = i
+    while at > 0 and at < len(o) and compare(keys[o[at - 1]], keys[o[at]], hows, 0) == 0:
+        invariant i <= at and at <= len(o) or at == i
+        invariant groupEnd(keys, hows, o, i) == groupEnd(keys, hows, o, at)
+        decreases len(o) - at
+        at += 1
+    return at
+
+impl firsts(keys: List[List[record.Value]], hows: List[How]) -> List[int]:
+    n = len(keys)
+    gs = groups(keys, hows)
+    o = order(keys, hows)
+    proof:
+        assert groups(keys, hows) == groupsFrom(keys, hows, o, 0)
+        assert len(o) == n
+        firstIsRun(keys, hows, n)
+        assert run(keys, hows, o, 0, n)
+        assert all(0 <= y < n for y in o)
+        assert rising(keys, hows, o)
+        groupsFromNonempty(keys, hows, o, 0)
+        assert all(len(g) > 0 for g in gs)
+        starts = startsOf(gs)
+        assert starts == [g[0] for g in gs if len(g) > 0]
+        assert starts == startsOf(groupsFrom(keys, hows, o, 0))
+        startsInTail(keys, hows, o, 0)
+        assert all(y in o[0:] for y in starts)
+        assert all(0 <= y < n for y in starts)
+        risingDistinct(keys, hows, o)
+        startsDistinct(keys, hows, o, 0)
+        assert distinct(starts)
+        startsOfLen(gs)
+        assert len(starts) == len(gs)
+    mut marks: List[bool] = []
+    marks.reserve(n)
+    mut init = 0
+    while init < n:
+        invariant 0 <= init <= n
+        invariant len(marks) == init and all(not marks[k] for k in range(init))
+        decreases n - init
+        marks.push(false)
+        init += 1
+    proof:
+        assert len(marks) == n
+        assert all(not marks[k] for k in range(n))
+    mut j = 0
+    while j < len(gs):
+        invariant 0 <= j <= len(gs)
+        invariant len(marks) == n
+        invariant all(marks[k] == has(starts[:j], k) for k in range(n))
+        decreases len(gs) - j
+        at = gs[j][0]
+        proof:
+            startsOfAt(gs, j)
+            assert starts[j] == at
+            assert 0 <= at < n
+            before = marks
+        marks[at] = true
+        proof:
+            assert marks == set(before, at, true)
+            assert starts[:j + 1] == starts[:j] + [at]
+            assert all(marks[k] == has(starts[:j + 1], k) for k in range(n)):
+                if k == at:
+                    hasAppendOne(starts[:j], at, k)
+                    assert has(starts[:j + 1], k)
+                    assert marks[k]
+                else:
+                    hasAppendOne(starts[:j], at, k)
+                    assert before[k] == has(starts[:j], k)
+                    assert marks[k] == before[k]
+        j += 1
+    proof:
+        assert j == len(gs)
+        assert starts[:len(gs)] == starts
+        assert all(marks[k] == has(starts, k) for k in range(n))
+    mut out: List[int] = []
+    out.reserve(n)
+    mut scan = 0
+    while scan < n:
+        invariant 0 <= scan <= n
+        invariant slices.isSorted(out)
+        invariant distinct(out)
+        invariant all(0 <= y < n for y in out)
+        invariant all(y < scan for y in out)
+        invariant all(has(out, k) == (marks[k] and k < scan) for k in range(n))
+        decreases n - scan
+        proof:
+            pos = scan
+            before = out
+        if marks[scan]:
+            proof:
+                assert not has(out, scan)
+            out.push(scan)
+            proof:
+                assert out == before + [scan]
+                hasAppendOne(before, scan, scan)
+                assert has(out, scan)
+                assert slices.isSorted(out):
+                    assert all(not out[k].before(out[k - 1]) for k in range(1, len(out))):
+                        if k < len(before):
+                            assert not before[k].before(before[k - 1])
+                        else:
+                            assert before[k - 1] < scan
+                            assert not scan < before[k - 1]
+                assert distinct(out):
+                    assert all(all(out[p] != out[q] for p in range(q)) for q in range(len(out))):
+                        assert all(out[p] != out[q] for p in range(q)):
+                            if q < len(before):
+                                assert before[p] != before[q]
+                            else:
+                                assert out[q] == scan
+                                if out[p] == scan:
+                                    foundAt(before, scan, p, 0)
+                                    assert has(before, scan)
+                                    assert false
+                assert all(has(out, k) == (marks[k] and k < pos + 1) for k in range(n)):
+                    hasAppendOne(before, scan, k)
+                    if k == scan:
+                        assert has(out, k) and marks[k] and k < pos + 1
+                    else:
+                        assert has(before, k) == (marks[k] and k < pos)
+                        assert (k < pos + 1) == (k < pos)
+        else:
+            proof:
+                assert not marks[scan]
+                assert all(has(out, k) == (marks[k] and k < pos + 1) for k in range(n)):
+                    if k == scan:
+                        assert not has(out, k) and not marks[k]
+                    else:
+                        assert has(out, k) == (marks[k] and k < pos)
+                        assert (k < pos + 1) == (k < pos)
+        scan += 1
+    proof:
+        assert scan == n
+        assert all(has(out, k) == has(starts, k) for k in range(n))
+        slices.sortIsSorted(starts)
+        distinctSort(starts)
+        assert all(0 <= y < n for y in slices.sort(starts)):
+            assert y in slices.sort(starts)
+            slices.sortHas(starts, y)
+            assert y in starts
+            assert 0 <= y < n
+        assert all(has(out, k) == has(slices.sort(starts), k) for k in range(n)):
+            assert has(out, k) == has(starts, k)
+            hasIsIn(starts, k)
+            slices.sortHas(starts, k)
+            hasIsIn(slices.sort(starts), k)
+        sortedDistinctEqual(slices.sort(starts), out, n)
+        assert slices.sort(starts) == out
+        assert firsts(keys, hows) == slices.sort(starts)
+    return out
+
+proof firstsAreFirst(keys: List[List[record.Value]], hows: List[How], i: int, j: int):
+    o = order(keys, hows)
+    firstIsRun(keys, hows, len(keys))
+    assert run(keys, hows, o, 0, len(keys))
+    assert len(o) == len(keys)
+    assert rising(keys, hows, o)
+    assert all(0 <= y < len(keys) for y in o)
+    assert all(has(o, v) for v in range(0, len(keys)))
+    starts = [g[0] for g in groups(keys, hows) if len(g) > 0]
+    assert starts == startsOf(groupsFrom(keys, hows, o, 0))
+    slices.sortHas(starts, i)
+    assert i in starts
+    assert i in startsOf(groupsFrom(keys, hows, o, 0))
+    startsInTail(keys, hows, o, 0)
+    assert i in o
+    assert 0 <= i < len(keys)
+    startsPos(keys, hows, o, 0, i)
+    if compare(keys[j], keys[i], hows, 0) == 0:
+        assert has(o, j)
+        q = indexIn(o, j, 0).value
+        assert o[q] == j and 0 <= q < len(o)
+        assert ahead(keys, hows, j, i)
+        compareTurned(keys[j], keys[i], hows)
+        assert compare(keys[i], keys[j], hows, 0) == 0
+        assert not ahead(keys, hows, i, j)
+        assert all(
+            not (
+                0 <= p < len(o)
+                    and o[p] == i
+                    and (p == 0 or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0)
+            )
+            for p in range(len(o))
+        ):
+            assert not (
+                0 <= p < len(o)
+                    and o[p] == i
+                    and (p == 0 or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0)
+            ):
+                if 0 <= p < len(o)
+                        and o[p] == i
+                        and (p == 0 or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0):
+                    if q == p:
+                        assert o[q] == o[p]
+                        assert false
+                    elif q > p:
+                        assert ahead(keys, hows, o[p], o[q])
+                        assert ahead(keys, hows, i, j)
+                        assert false
+                    assert q < p
+                    assert p > 0
+                    assert compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0
+                    assert compare(keys[o[q]], keys[o[p]], hows, 0) == 0
+                    risingSameToEnd(keys, hows, o, q, p, p - 1)
+                    assert compare(keys[o[p - 1]], keys[o[p]], hows, 0) == 0
+                    assert false
+        assert false
+
+proof startsPos(keys: List[List[record.Value]], hows: List[How], o: List[int], i: int, v: int):
+    require all(0 <= n < len(keys) for n in o) and 0 <= i <= len(o)
+    require v in startsOf(groupsFrom(keys, hows, o, i))
+    ensure any(
+        0 <= p < len(o)
+            and o[p] == v
+            and (p == i or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0)
+        for p in range(i, len(o))
+    )
+    decreases len(o) - i
+    if i < len(o):
+        end = groupEnd(keys, hows, o, i + 1)
+        groupEndIsEnd(keys, hows, o, i)
+        assert i < end and end <= len(o)
+        assert groupsFrom(keys, hows, o, i) == [o[i:end]] + groupsFrom(keys, hows, o, end)
+        assert len(o[i:end]) > 0
+        startsOfHead(o[i:end], groupsFrom(keys, hows, o, end))
+        assert startsOf(groupsFrom(keys, hows, o, i))
+            == [o[i]] + startsOf(groupsFrom(keys, hows, o, end))
+        if v == o[i]:
+            assert any(
+                0 <= p < len(o)
+                    and o[p] == v
+                    and (p == i or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0)
+                for p in range(i, len(o))
+            )
+        else:
+            assert v in startsOf(groupsFrom(keys, hows, o, end))
+            assert end < len(o)
+            assert compare(keys[o[end - 1]], keys[o[end]], hows, 0) != 0
+            startsPos(keys, hows, o, end, v)
+            assert any(
+                0 <= p < len(o)
+                    and o[p] == v
+                    and (p == i or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0)
+                for p in range(i, len(o))
+            )
+
+proof startsOfHead(g: List[int], gs: List[List[int]]):
+    require len(g) > 0
+    ensure startsOf([g] + gs) == [g[0]] + startsOf(gs)
+
+proof risingSameToEnd(
+    keys: List[List[record.Value]], hows: List[How], ys: List[int], q: int, p: int, r: int
+):
+    require rising(keys, hows, ys) and 0 <= q <= r < p < len(ys)
+    require compare(keys[ys[q]], keys[ys[p]], hows, 0) == 0
+    ensure compare(keys[ys[r]], keys[ys[p]], hows, 0) == 0
+    if q < r:
+        assert ahead(keys, hows, ys[q], ys[r])
+        assert ahead(keys, hows, ys[r], ys[p])
+        assert compare(keys[ys[q]], keys[ys[r]], hows, 0) <= 0
+        assert compare(keys[ys[r]], keys[ys[p]], hows, 0) <= 0
+        compareGoesOn(keys[ys[q]], keys[ys[r]], keys[ys[p]], hows)
+        assert compare(keys[ys[q]], keys[ys[p]], hows, 0) == 0
+        assert compare(keys[ys[r]], keys[ys[p]], hows, 0) == 0
+
+proof firstsHaveAll(keys: List[List[record.Value]], hows: List[How], i: int):
+    o = order(keys, hows)
+    firstIsRun(keys, hows, len(keys))
+    assert run(keys, hows, o, 0, len(keys))
+    assert len(o) == len(keys)
+    assert rising(keys, hows, o)
+    assert all(has(o, v) for v in range(0, len(keys)))
+    assert has(o, i)
+    q = indexIn(o, i, 0).value
+    assert o[q] == i and 0 <= q < len(o)
+    p = groupStartAt(keys, hows, o, q)
+    groupStartAtProps(keys, hows, o, q)
+    assert 0 <= p <= q
+    assert p == 0 or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0
+    assert compare(keys[o[p]], keys[o[q]], hows, 0) == 0
+    starts = [g[0] for g in groups(keys, hows) if len(g) > 0]
+    assert starts == startsOf(groupsFrom(keys, hows, o, 0))
+    startInStarts(keys, hows, o, 0, p)
+    assert has(startsOf(groupsFrom(keys, hows, o, 0)), o[p])
+    assert has(starts, o[p])
+    hasIsIn(starts, o[p])
+    assert o[p] in starts
+    slices.sortHas(starts, o[p])
+    assert o[p] in firsts(keys, hows)
+    assert compare(keys[o[p]], keys[i], hows, 0) == 0
+    assert any(compare(keys[j], keys[i], hows, 0) == 0 for j in firsts(keys, hows))
+
+fn groupStartAt(keys: List[List[record.Value]], hows: List[How], o: List[int], q: int) -> int:
+    decreases q
+    if q <= 0 or q >= len(o):
+        return q
+    if not (0 <= o[q - 1] < len(keys) and 0 <= o[q] < len(keys)):
+        return q
+    if compare(keys[o[q - 1]], keys[o[q]], hows, 0) != 0:
+        return q
+    return groupStartAt(keys, hows, o, q - 1)
+
+proof groupStartAtProps(keys: List[List[record.Value]], hows: List[How], o: List[int], q: int):
+    require all(0 <= n < len(keys) for n in o) and 0 <= q < len(o)
+    ensure 0 <= groupStartAt(keys, hows, o, q) <= q
+    ensure groupStartAt(keys, hows, o, q) == 0
+        or compare(
+            keys[o[groupStartAt(keys, hows, o, q) - 1]],
+            keys[o[groupStartAt(keys, hows, o, q)]],
+            hows,
+            0
+        )
+            != 0
+    ensure all(
+        compare(keys[o[r]], keys[o[q]], hows, 0) == 0
+        for r in range(groupStartAt(keys, hows, o, q), q + 1)
+    )
+    decreases q
+    p = groupStartAt(keys, hows, o, q)
+    compareTurned(keys[o[q]], keys[o[q]], hows)
+    assert compare(keys[o[q]], keys[o[q]], hows, 0) == 0
+    if q <= 0:
+        assert p == q and p == 0
+    elif compare(keys[o[q - 1]], keys[o[q]], hows, 0) != 0:
+        assert p == q
+    else:
+        assert compare(keys[o[q - 1]], keys[o[q]], hows, 0) == 0
+        assert p == groupStartAt(keys, hows, o, q - 1)
+        groupStartAtProps(keys, hows, o, q - 1)
+        assert 0 <= p <= q - 1
+        assert p == 0 or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0
+        assert all(compare(keys[o[r]], keys[o[q - 1]], hows, 0) == 0 for r in range(p, q))
+        assert all(compare(keys[o[r]], keys[o[q]], hows, 0) == 0 for r in range(p, q + 1)):
+            if r == q:
+                assert compare(keys[o[r]], keys[o[q]], hows, 0) == 0
+            else:
+                compareSameOrder(keys[o[r]], keys[o[q - 1]], keys[o[q]], hows)
+
+proof startInStarts(keys: List[List[record.Value]], hows: List[How], o: List[int], i: int, p: int):
+    require all(0 <= n < len(keys) for n in o) and 0 <= i <= p < len(o)
+    require p == i or compare(keys[o[p - 1]], keys[o[p]], hows, 0) != 0
+    require rising(keys, hows, o)
+    ensure has(startsOf(groupsFrom(keys, hows, o, i)), o[p])
+    decreases p - i
+    end = groupEnd(keys, hows, o, i + 1)
+    groupEndIsEnd(keys, hows, o, i)
+    assert i < end and end <= len(o)
+    assert groupsFrom(keys, hows, o, i) == [o[i:end]] + groupsFrom(keys, hows, o, end)
+    assert len(o[i:end]) > 0
+    startsOfHead(o[i:end], groupsFrom(keys, hows, o, end))
+    assert startsOf(groupsFrom(keys, hows, o, i))
+        == [o[i]] + startsOf(groupsFrom(keys, hows, o, end))
+    if p == i:
+        assert startsOf(groupsFrom(keys, hows, o, i))[0] == o[i]
+        foundAt(startsOf(groupsFrom(keys, hows, o, i)), o[i], 0, 0)
+    else:
+        assert p > i
+        if end > p:
+            assert compare(keys[o[i]], keys[o[p]], hows, 0) == 0
+            risingSameToEnd(keys, hows, o, i, p, p - 1)
+            assert compare(keys[o[p - 1]], keys[o[p]], hows, 0) == 0
+            assert false
+        assert end <= p
+        startInStarts(keys, hows, o, end, p)
+        hasPrepend(startsOf(groupsFrom(keys, hows, o, end)), o[i], o[p])
+
+proof hasPrepend(xs: List[int], x: int, v: int):
+    require has(xs, v)
+    ensure has([x] + xs, v)
+    at = indexIn(xs, v, 0).value
+    assert ([x] + xs)[at + 1] == v
+    foundAt([x] + xs, v, at + 1, 0)
+
+proof groupsFromNonempty(keys: List[List[record.Value]], hows: List[How], o: List[int], i: int):
+    require all(0 <= n < len(keys) for n in o) and 0 <= i <= len(o)
+    ensure all(len(g) > 0 for g in groupsFrom(keys, hows, o, i))
+    decreases len(o) - i
+    if i < len(o):
+        end = groupEnd(keys, hows, o, i + 1)
+        groupEndIsEnd(keys, hows, o, i)
+        assert i < end and end <= len(o)
+        groupsFromNonempty(keys, hows, o, end)
+
+fn startsOf(gs: List[List[int]]) -> List[int]:
+    return [g[0] for g in gs if len(g) > 0]
+
+proof startsInTail(keys: List[List[record.Value]], hows: List[How], o: List[int], i: int):
+    require all(0 <= n < len(keys) for n in o) and 0 <= i <= len(o)
+    ensure all(y in o[i:] for y in startsOf(groupsFrom(keys, hows, o, i)))
+    decreases len(o) - i
+    if i < len(o):
+        end = groupEnd(keys, hows, o, i + 1)
+        groupEndIsEnd(keys, hows, o, i)
+        assert i < end and end <= len(o)
+        startsInTail(keys, hows, o, end)
+        assert groupsFrom(keys, hows, o, i) == [o[i:end]] + groupsFrom(keys, hows, o, end)
+        assert len(o[i:end]) > 0
+        startsOfHead(o[i:end], groupsFrom(keys, hows, o, end))
+        assert startsOf(groupsFrom(keys, hows, o, i))
+            == [o[i]] + startsOf(groupsFrom(keys, hows, o, end))
+        assert all(y in o[i:] for y in startsOf(groupsFrom(keys, hows, o, i))):
+            if y == o[i]:
+                assert y in o[i:]
+            else:
+                assert y in o[end:]
+                assert y in o[i:]
+
+proof risingDistinct(keys: List[List[record.Value]], hows: List[How], ys: List[int]):
+    require rising(keys, hows, ys)
+    ensure distinct(ys)
+    assert all(all(ys[p] != ys[q] for p in range(q)) for q in range(len(ys))):
+        assert all(ys[p] != ys[q] for p in range(q)):
+            assert ahead(keys, hows, ys[p], ys[q])
+            if ys[p] == ys[q]:
+                aheadNotSelf(keys, hows, ys[p])
+
+proof startsDistinct(keys: List[List[record.Value]], hows: List[How], o: List[int], i: int):
+    require all(0 <= n < len(keys) for n in o) and distinct(o) and 0 <= i <= len(o)
+    ensure distinct(startsOf(groupsFrom(keys, hows, o, i)))
+    decreases len(o) - i
+    if i < len(o):
+        end = groupEnd(keys, hows, o, i + 1)
+        groupEndIsEnd(keys, hows, o, i)
+        assert i < end and end <= len(o)
+        startsDistinct(keys, hows, o, end)
+        startsInTail(keys, hows, o, end)
+        assert all(y in o[end:] for y in startsOf(groupsFrom(keys, hows, o, end)))
+        assert groupsFrom(keys, hows, o, i) == [o[i:end]] + groupsFrom(keys, hows, o, end)
+        assert len(o[i:end]) > 0
+        startsOfHead(o[i:end], groupsFrom(keys, hows, o, end))
+        assert startsOf(groupsFrom(keys, hows, o, i))
+            == [o[i]] + startsOf(groupsFrom(keys, hows, o, end))
+        rest = startsOf(groupsFrom(keys, hows, o, end))
+        if has(rest, o[i]):
+            hasIsIn(rest, o[i])
+            assert o[i] in rest
+            assert o[i] in o[end:]
+            hasIsIn(o[end:], o[i])
+            at = indexIn(o[end:], o[i], 0).value
+            assert o[end:][at] == o[i] and o[end + at] == o[i]
+            assert o[i] != o[end + at]
+            assert false
+        allstarts = [o[i]] + rest
+        assert distinct(allstarts):
+            assert all(
+                all(allstarts[p] != allstarts[q] for p in range(q)) for q in range(len(allstarts))
+            ):
+                assert all(allstarts[p] != allstarts[q] for p in range(q)):
+                    if p == 0:
+                        assert allstarts[q] == rest[q - 1]
+                        assert allstarts[q] in rest
+                        hasIsIn(rest, allstarts[q])
+                        assert has(rest, allstarts[q])
+                    else:
+                        assert allstarts[p] == rest[p - 1]
+                        assert allstarts[q] == rest[q - 1]
+                        assert rest[p - 1] != rest[q - 1]
+
+fn distinct(ys: List[int]) -> bool:
+    return all(all(ys[p] != ys[q] for p in range(q)) for q in range(len(ys)))
+
+proof startsOfLen(gs: List[List[int]]):
+    require all(len(g) > 0 for g in gs)
+    ensure len(startsOf(gs)) == len(gs)
+    decreases len(gs)
+    if len(gs) > 0:
+        partsOfGroups(gs)
+        startsOfHead(gs[0], gs[1:])
+        startsOfLen(gs[1:])
+
+proof partsOfGroups(gs: List[List[int]]):
+    require len(gs) > 0
+    ensure gs == [gs[0]] + gs[1:]
+
+proof startsOfAt(gs: List[List[int]], j: int):
+    require 0 <= j < len(gs) and all(len(g) > 0 for g in gs)
+    ensure startsOf(gs)[j] == gs[j][0] and len(startsOf(gs)) == len(gs)
+    decreases len(gs)
+    partsOfGroups(gs)
+    startsOfHead(gs[0], gs[1:])
+    startsOfLen(gs)
+    if j == 0:
+        assert startsOf(gs) == [gs[0][0]] + startsOf(gs[1:])
+    else:
+        startsOfAt(gs[1:], j - 1)
+        assert startsOf(gs) == [gs[0][0]] + startsOf(gs[1:])
+        assert 0 <= j - 1 < len(startsOf(gs[1:]))
+        appendIndexHead(startsOf(gs[1:]), gs[0][0], j)
+        assert ([gs[0][0]] + startsOf(gs[1:]))[j] == startsOf(gs[1:])[j - 1]
+        assert startsOf(gs)[j] == startsOf(gs[1:])[j - 1]
+        assert gs[1:][j - 1][0] == gs[j][0]
+
+proof appendIndexHead(xs: List[int], x: int, j: int):
+    require 1 <= j <= len(xs)
+    ensure ([x] + xs)[j] == xs[j - 1]
+
+proof hasAppendOne(xs: List[int], x: int, v: int):
+    ensure has(xs + [x], v) == (has(xs, v) or v == x)
+    if v == x:
+        assert (xs + [x])[len(xs)] == x
+        foundAt(xs + [x], v, len(xs), 0)
+    else:
+        if has(xs, v):
+            stillThere(xs, x, v)
+        if has(xs + [x], v):
+            at = indexIn(xs + [x], v, 0).value
+            assert at < len(xs)
+            assert xs[at] == v
+            foundAt(xs, v, at, 0)
+
+proof distinctSort(xs: List[int]):
+    require distinct(xs)
+    ensure distinct(slices.sort(xs))
+    assert distinct(slices.sort(xs)):
+        assert all(
+            all(slices.sort(xs)[p] != slices.sort(xs)[q] for p in range(q))
+            for q in range(len(slices.sort(xs)))
+        ):
+            assert all(slices.sort(xs)[p] != slices.sort(xs)[q] for p in range(q)):
+                if slices.sort(xs)[p] == slices.sort(xs)[q]:
+                    countDuplicate(slices.sort(xs), p, q)
+                    slices.sortCount(xs, slices.sort(xs)[p])
+                    countDistinct(xs, slices.sort(xs)[p])
+                    assert false
+
+proof countDuplicate(xs: List[int], p: int, q: int):
+    require 0 <= p < q < len(xs) and xs[p] == xs[q]
+    ensure slices.count(xs, xs[p]) >= 2
+    y = xs[p]
+    assert xs == xs[:q] + xs[q:]
+    slices.countAppend(xs[:q], xs[q:], y)
+    assert xs[:q][p] == y
+    foundAt(xs[:q], y, p, 0)
+    countPosHas(xs[:q], y)
+    assert xs[q:][0] == y
+    foundAt(xs[q:], y, 0, 0)
+    countPosHas(xs[q:], y)
+
+proof countPosHas(xs: List[int], y: int):
+    require has(xs, y)
+    ensure slices.count(xs, y) >= 1
+    decreases len(xs)
+    if len(xs) > 0:
+        slices.countParts(xs, y)
+        slices.countSingle(xs[0], y)
+        countNonneg(xs[1:], y)
+        if xs[0] == y:
+            assert slices.count(xs, y) >= 1
+        else:
+            hasDropHead(xs, y)
+            countPosHas(xs[1:], y)
+
+proof countNonneg(xs: List[int], y: int):
+    ensure slices.count(xs, y) >= 0
+    decreases len(xs)
+    if len(xs) > 0:
+        slices.countParts(xs, y)
+        slices.countSingle(xs[0], y)
+        countNonneg(xs[1:], y)
+
+proof hasDropHead(xs: List[int], v: int):
+    require len(xs) > 0 and has(xs, v) and v != xs[0]
+    ensure has(xs[1:], v)
+    at = indexIn(xs, v, 0).value
+    assert xs[at] == v and at != 0
+    assert xs[1:][at - 1] == v
+    foundAt(xs[1:], v, at - 1, 0)
+
+proof countDistinct(xs: List[int], y: int):
+    require distinct(xs)
+    ensure slices.count(xs, y) == (1 if has(xs, y) else 0)
+    decreases len(xs)
+    if len(xs) == 0:
+        assert slices.count(xs, y) == 0
+    else:
+        slices.countParts(xs, y)
+        slices.countSingle(xs[0], y)
+        distinctTail(xs)
+        countDistinct(xs[1:], y)
+        if xs[0] == y:
+            distinctHeadNotTail(xs)
+            foundAt(xs, y, 0, 0)
+            assert not has(xs[1:], y) and has(xs, y)
+        else:
+            if has(xs[1:], y):
+                hasHeadTail(xs, y)
+            if has(xs, y):
+                hasDropHead(xs, y)
+
+proof distinctTail(xs: List[int]):
+    require distinct(xs)
+    ensure distinct(xs[1:])
+
+proof distinctHeadNotTail(xs: List[int]):
+    require len(xs) > 0 and distinct(xs)
+    ensure not has(xs[1:], xs[0])
+    if has(xs[1:], xs[0]):
+        at = indexIn(xs[1:], xs[0], 0).value
+        assert xs[1:][at] == xs[0] and xs[at + 1] == xs[0]
+        assert xs[0] != xs[at + 1]
+        assert false
+
+proof hasHeadTail(xs: List[int], v: int):
+    require has(xs[1:], v)
+    ensure has(xs, v)
+    at = indexIn(xs[1:], v, 0).value
+    assert xs[at + 1] == v
+    foundAt(xs, v, at + 1, 0)
+
+proof sortedDistinctEqual(ys: List[int], zs: List[int], n: int):
+    require all(0 <= y < n for y in ys) and distinct(ys) and slices.isSorted(ys)
+    require all(0 <= z < n for z in zs) and distinct(zs) and slices.isSorted(zs)
+    require all(has(zs, i) == has(ys, i) for i in range(n))
+    ensure ys == zs
+    decreases len(ys)
+    if len(ys) == 0:
+        if len(zs) > 0:
+            z0 = zs[0]
+            foundAt(zs, z0, 0, 0)
+            assert has(zs, z0)
+            assert 0 <= z0 < n
+            assert has(ys, z0)
+            assert false
+        assert zs == []
+    else:
+        y = ys[0]
+        foundAt(ys, y, 0, 0)
+        assert has(ys, y)
+        assert 0 <= y < n
+        assert has(zs, y)
+        j = indexIn(zs, y, 0).value
+        assert zs[j] == y and 0 <= j < len(zs)
+        if j > 0:
+            z0 = zs[0]
+            foundAt(zs, z0, 0, 0)
+            assert has(zs, z0)
+            assert 0 <= z0 < n
+            assert has(ys, z0)
+            k = indexIn(ys, z0, 0).value
+            assert ys[k] == z0
+            slices.sortedFirst(zs, j)
+            assert not y < z0
+            assert zs[0] != zs[j]
+            assert z0 != y
+            assert z0 < y
+            slices.sortedFirst(ys, k)
+            assert not z0 < y
+            assert false
+        assert j == 0 and zs[0] == y
+        slices.sortedDrop(zs)
+        slices.sortedDrop(ys)
+        distinctTail(ys)
+        distinctTail(zs)
+        assert all(has(zs[1:], i) == has(ys[1:], i) for i in range(n)):
+            if i == y:
+                distinctHeadNotTail(ys)
+                distinctHeadNotTail(zs)
+                assert not has(ys[1:], i) and not has(zs[1:], i)
+            else:
+                if has(ys[1:], i):
+                    hasHeadTail(ys, i)
+                if has(ys, i):
+                    hasDropHead(ys, i)
+                if has(zs[1:], i):
+                    hasHeadTail(zs, i)
+                if has(zs, i):
+                    hasDropHead(zs, i)
+        sortedDistinctEqual(ys[1:], zs[1:], n)
+        partsOf(ys)
+        partsOf(zs)
+        assert ys == [y] + ys[1:] and zs == [y] + zs[1:]
+        assert ys == zs
+
+proof partsOf(xs: List[int]):
+    require len(xs) > 0
+    ensure xs == [xs[0]] + xs[1:]
+
+proof hasHeadEq(xs: List[int], v: int):
+    require len(xs) > 0 and v == xs[0]
+    ensure has(xs, v)
+    foundAt(xs, v, 0, 0)
+
+proof startsOfEmptyHead(g: List[int], gs: List[List[int]]):
+    require len(g) == 0
+    ensure startsOf([g] + gs) == startsOf(gs)

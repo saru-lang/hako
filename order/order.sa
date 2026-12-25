@@ -1,0 +1,469 @@
+use record
+use value
+
+impl at(key: List[record.Value], i: int) -> record.Value:
+    if 0 <= i < len(key):
+        return key[i].clone()
+    return record.Null
+
+impl order(keys: List[List[record.Value]], hows: List[How]) -> List[int]:
+    n = len(keys)
+    mut o = numbers(n)
+    if n > 0:
+        mut spare = numbers(n)
+        arrange(keys, hows, mut o, mut spare, 0, n)
+    proof:
+        isOrder(keys, hows, o)
+    return o
+
+proof orderHasEach(keys: List[List[record.Value]], hows: List[How], i: int):
+    firstIsRun(keys, hows, len(keys))
+    hasIsIn(order(keys, hows), i)
+    assert has(order(keys, hows), i)
+
+proof firstIsRun(keys: List[List[record.Value]], hows: List[How], n: int):
+    require 0 <= n <= len(keys)
+    ensure run(keys, hows, orderFirst(keys, hows, n), 0, n)
+    decreases n
+    if n > 0:
+        firstIsRun(keys, hows, n - 1)
+        stepIsRun(keys, hows, orderFirst(keys, hows, n - 1), n - 1)
+
+fn run(keys: List[List[record.Value]], hows: List[How], ys: List[int], lo: int, hi: int) -> bool:
+    return all(lo <= y < hi for y in ys)
+        and all(has(ys, v) for v in range(lo, hi))
+        and rising(keys, hows, ys)
+
+fn rising(keys: List[List[record.Value]], hows: List[How], ys: List[int]) -> bool:
+    return all(0 <= y < len(keys) for y in ys)
+        and all(all(ahead(keys, hows, ys[i], ys[j]) for i in range(j)) for j in range(len(ys)))
+
+fn ahead(keys: List[List[record.Value]], hows: List[How], i: int, j: int) -> bool:
+    if 0 <= i < len(keys) and 0 <= j < len(keys):
+        return compare(keys[i], keys[j], hows, 0) < 0
+            or compare(keys[i], keys[j], hows, 0) == 0 and i < j
+    return false
+
+proof stepIsRun(keys: List[List[record.Value]], hows: List[How], done: List[int], x: int):
+    require run(keys, hows, done, 0, x) and 0 <= x < len(keys)
+    ensure run(
+        keys,
+        hows,
+        done[:place(keys, hows, done, x, len(done))]
+            + [x]
+            + done[place(keys, hows, done, x, len(done)):],
+        0,
+        x + 1
+    )
+    placed(keys, hows, done, x, len(done))
+    putIn(keys, hows, done, place(keys, hows, done, x, len(done)), x)
+
+proof placed(keys: List[List[record.Value]], hows: List[How], done: List[int], x: int, n: int):
+    require rising(keys, hows, done) and 0 <= n <= len(done) and all(y < x for y in done)
+    require 0 <= x < len(keys)
+    ensure all(ahead(keys, hows, done[i], x) for i in range(place(keys, hows, done, x, n)))
+    ensure all(ahead(keys, hows, x, done[i]) for i in range(place(keys, hows, done, x, n), n))
+    decreases n
+    if n > 0:
+        y = done[n - 1]
+        assert y < x
+        c = compare(keys[x], keys[y], hows, 0)
+        compareTurned(keys[x], keys[y], hows)
+        if c < 0:
+            assert ahead(keys, hows, x, y)
+            assert place(keys, hows, done, x, n) == place(keys, hows, done, x, n - 1)
+            placed(keys, hows, done, x, n - 1)
+            assert all(
+                ahead(keys, hows, x, done[i]) for i in range(place(keys, hows, done, x, n), n)
+            ):
+                if i < n - 1:
+                    pass
+                else:
+                    assert ahead(keys, hows, x, y)
+        else:
+            assert not ahead(keys, hows, x, y)
+            assert compare(keys[y], keys[x], hows, 0) == -c
+            if c > 0:
+                assert ahead(keys, hows, y, x)
+            else:
+                assert c == 0 and y < x
+                assert ahead(keys, hows, y, x)
+            assert place(keys, hows, done, x, n) == n
+            placed(keys, hows, done, x, n - 1)
+            assert all(ahead(keys, hows, done[i], x) for i in range(n)):
+                if i < n - 1:
+                    assert ahead(keys, hows, done[i], y)
+                    aheadLeadsOn(keys, hows, done[i], y, x)
+                else:
+                    assert ahead(keys, hows, y, x)
+
+proof aheadLeadsOn(keys: List[List[record.Value]], hows: List[How], i: int, j: int, k: int):
+    require 0 <= i < len(keys) and 0 <= j < len(keys) and 0 <= k < len(keys)
+    require ahead(keys, hows, i, j) and ahead(keys, hows, j, k)
+    ensure ahead(keys, hows, i, k)
+    c1 = compare(keys[i], keys[j], hows, 0)
+    c2 = compare(keys[j], keys[k], hows, 0)
+    c3 = compare(keys[i], keys[k], hows, 0)
+    assert c1 <= 0 and c2 <= 0
+    compareGoesOn(keys[i], keys[j], keys[k], hows)
+    if c3 < 0:
+        assert ahead(keys, hows, i, k)
+    else:
+        assert c1 == 0 and c2 == 0
+        assert i < j and j < k
+        assert c3 == 0 and i < k
+        assert ahead(keys, hows, i, k)
+
+proof putIn(keys: List[List[record.Value]], hows: List[How], ys: List[int], k: int, x: int):
+    require run(keys, hows, ys, 0, x) and 0 <= k <= len(ys) and 0 <= x < len(keys)
+    require all(ahead(keys, hows, ys[i], x) for i in range(k))
+    require all(ahead(keys, hows, x, ys[i]) for i in range(k, len(ys)))
+    ensure run(keys, hows, ys[:k] + [x] + ys[k:], 0, x + 1)
+    o = ys[:k] + [x] + ys[k:]
+    assert all(0 <= y < x + 1 for y in o)
+    assert o[k] == x
+    assert all(has(o, v) for v in range(0, x + 1)):
+        if v == x:
+            there(o, k)
+        else:
+            assert has(ys, v)
+            at = indexIn(ys, v, 0).value
+            assert 0 <= at < len(ys) and ys[at] == v
+            if at < k:
+                assert o[at] == v
+                there(o, at)
+            else:
+                assert o[at + 1] == v
+                there(o, at + 1)
+    assert all(all(ahead(keys, hows, o[i], o[j]) for i in range(j)) for j in range(len(o))):
+        assert all(ahead(keys, hows, o[i], o[j]) for i in range(j)):
+            if i < k:
+                if j == k:
+                    assert ahead(keys, hows, ys[i], x)
+                elif j < k:
+                    assert ahead(keys, hows, ys[i], ys[j])
+                else:
+                    assert ahead(keys, hows, ys[i], ys[j - 1])
+            elif i == k:
+                assert ahead(keys, hows, x, ys[j - 1])
+            else:
+                assert ahead(keys, hows, ys[i - 1], ys[j - 1])
+    assert all(0 <= y < len(keys) for y in o)
+    assert rising(keys, hows, o)
+    assert run(keys, hows, o, 0, x + 1)
+
+proof there(ys: List[int], at: int):
+    require 0 <= at < len(ys)
+    ensure has(ys, ys[at])
+    foundAt(ys, ys[at], at, 0)
+
+proof foundAt(ys: List[int], v: int, at: int, i: int):
+    require 0 <= i <= at < len(ys) and ys[at] == v
+    ensure indexIn(ys, v, i) is Some
+    decreases len(ys) - i
+    if ys[i] != v:
+        foundAt(ys, v, at, i + 1)
+
+fn indexIn(ys: List[int], v: int, i: int) -> Option[int]:
+    decreases len(ys) - i
+    ensure result is None or i <= result.value < len(ys) and ys[result.value] == v
+    if i < 0 or i >= len(ys):
+        return None
+    return Some(i) if ys[i] == v else indexIn(ys, v, i + 1)
+
+proof hasIsIn(ys: List[int], v: int):
+    ensure has(ys, v) == (v in ys)
+    if v in ys:
+        foundAny(ys, v, len(ys))
+    if has(ys, v):
+        at = indexIn(ys, v, 0).value
+        assert ys[at] == v
+        assert v in ys
+
+proof foundAny(ys: List[int], v: int, n: int):
+    require 0 <= n <= len(ys) and v in ys[:n]
+    ensure indexIn(ys, v, 0) is Some
+    decreases n
+    if n > 0:
+        if ys[n - 1] == v:
+            foundAt(ys, v, n - 1, 0)
+        else:
+            foundAny(ys, v, n - 1)
+
+fn has(ys: List[int], v: int) -> bool:
+    return indexIn(ys, v, 0) is Some
+
+proof orderGoesUp(keys: List[List[record.Value]], hows: List[How], i: int):
+    firstIsRun(keys, hows, len(keys))
+
+fn numbers(n: int) -> List[int]:
+    require n >= 0
+    ensure len(result) == n and all(result[i] == i for i in range(n))
+    mut xs: List[int] = []
+    xs.reserve(n)
+    for i in range(n):
+        invariant len(xs) == i and all(xs[k] == k for k in range(i))
+        xs.push(i)
+    return xs
+
+fn arrange(
+    keys: List[List[record.Value]],
+    hows: List[How],
+    mut dst: List[int],
+    mut spare: List[int],
+    lo: int,
+    hi: int
+):
+    require 0 <= lo < hi <= len(keys) and len(dst) == len(keys) and len(spare) == len(keys)
+    ensure len(dst) == len(old(dst)) and dst[:lo] == old(dst)[:lo] and dst[hi:] == old(dst)[hi:]
+    ensure len(spare) == len(old(spare))
+        and spare[:lo] == old(spare)[:lo]
+        and spare[hi:] == old(spare)[hi:]
+    ensure run(keys, hows, dst[lo:hi], lo, hi)
+    decreases hi - lo
+    if hi - lo == 1:
+        dst[lo] = lo
+        proof:
+            assert dst[lo:hi] == [lo]
+            there(dst[lo:hi], 0)
+        return
+    mid = lo + (hi - lo) // 2
+    arrange(keys, hows, mut spare, mut dst, lo, mid)
+    proof:
+        one = spare
+        two = dst
+    arrange(keys, hows, mut spare, mut dst, mid, hi)
+    assert spare[lo:mid] == spare[:mid][lo:mid] and one[lo:mid] == one[:mid][lo:mid]
+    proof:
+        kept(old(spare), one, spare, lo, mid, hi)
+        kept(old(dst), two, dst, lo, mid, hi)
+    merge(keys, hows, spare, mut dst, lo, mid, hi)
+
+proof kept(a: List[int], b: List[int], c: List[int], lo: int, mid: int, hi: int):
+    require 0 <= lo <= mid <= hi <= len(a) and len(a) == len(b) and len(b) == len(c)
+    require b[:lo] == a[:lo] and b[mid:] == a[mid:] and c[:mid] == b[:mid] and c[hi:] == b[hi:]
+    ensure c[:lo] == a[:lo] and c[hi:] == a[hi:]
+    assert c[:lo] == c[:mid][:lo] and b[:lo] == b[:mid][:lo]
+    assert b[hi:] == b[mid:][hi - mid:] and a[hi:] == a[mid:][hi - mid:]
+
+fn merge(
+    keys: List[List[record.Value]],
+    hows: List[How],
+    src: List[int],
+    mut dst: List[int],
+    lo: int,
+    mid: int,
+    hi: int
+):
+    require 0 <= lo <= mid <= hi <= len(src) and len(src) == len(dst) and len(src) == len(keys)
+    require run(keys, hows, src[lo:mid], lo, mid) and run(keys, hows, src[mid:hi], mid, hi)
+    ensure len(dst) == len(old(dst)) and dst[:lo] == old(dst)[:lo] and dst[hi:] == old(dst)[hi:]
+    ensure run(keys, hows, dst[lo:hi], lo, hi)
+    proof:
+        a = src[lo:mid]
+        b = src[mid:hi]
+    mut i = lo
+    mut j = mid
+    for k in range(lo, hi):
+        invariant lo <= i <= mid and mid <= j <= hi and i + j == k + mid
+        invariant len(dst) == len(src) and dst[:lo] == old(dst)[:lo] and dst[hi:] == old(dst)[hi:]
+        invariant all(lo <= y < hi for y in dst[lo:k])
+        invariant merged(keys, hows, dst[lo:k], a, i - lo, b, j - mid)
+        proof:
+            was = dst[lo:k]
+        if i < mid:
+            assert a[i - lo] == src[i] and lo <= src[i] < mid
+        if j < hi:
+            assert b[j - mid] == src[j] and mid <= src[j] < hi
+        if j == hi or i < mid and not ahead(keys, hows, src[j], src[i]):
+            if j < hi:
+                proof:
+                    aheadDecides(keys, hows, src[i], src[j])
+            proof:
+                nextMerged(keys, hows, was, a, i - lo, b, j - mid)
+            dst[k] = src[i]
+            assert dst[lo:k + 1] == was + [src[i]]
+            i += 1
+        else:
+            proof:
+                nextMerged(keys, hows, was, b, j - mid, a, i - lo)
+                mergedSwap(keys, hows, was + [b[j - mid]], b, j - mid + 1, a, i - lo)
+            dst[k] = src[j]
+            assert dst[lo:k + 1] == was + [src[j]]
+            j += 1
+        assert dst[lo:k + 1] == was + [dst[k]]
+    proof:
+        allMerged(keys, hows, dst[lo:hi], a, b, lo, mid, hi)
+
+fn merged(
+    keys: List[List[record.Value]],
+    hows: List[How],
+    out: List[int],
+    a: List[int],
+    i: int,
+    b: List[int],
+    j: int
+) -> bool:
+    return all(0 <= y < len(keys) for y in a)
+        and all(0 <= y < len(keys) for y in b)
+        and rising(keys, hows, out)
+        and all(has(out, y) for y in a[:i])
+        and all(has(out, y) for y in b[:j])
+        and all(all(ahead(keys, hows, y, x) for y in out) for x in a[i:])
+        and all(all(ahead(keys, hows, y, x) for y in out) for x in b[j:])
+
+proof aheadDecides(keys: List[List[record.Value]], hows: List[How], i: int, j: int):
+    require 0 <= i < len(keys) and 0 <= j < len(keys) and i != j
+    ensure ahead(keys, hows, i, j) or ahead(keys, hows, j, i)
+    c = compare(keys[i], keys[j], hows, 0)
+    assert -1 <= c and c <= 1
+    compareTurned(keys[i], keys[j], hows)
+    if c < 0:
+        assert ahead(keys, hows, i, j)
+    elif c > 0:
+        assert compare(keys[j], keys[i], hows, 0) == -c
+        assert ahead(keys, hows, j, i)
+    else:
+        if i < j:
+            assert ahead(keys, hows, i, j)
+        else:
+            assert ahead(keys, hows, j, i)
+
+proof nextMerged(
+    keys: List[List[record.Value]],
+    hows: List[How],
+    out: List[int],
+    a: List[int],
+    i: int,
+    b: List[int],
+    j: int
+):
+    require merged(keys, hows, out, a, i, b, j)
+    require rising(keys, hows, a) and rising(keys, hows, b)
+    require 0 <= i < len(a) and 0 <= j <= len(b)
+    require 0 <= len(keys)
+        and all(0 <= y < len(keys) for y in a)
+        and all(0 <= y < len(keys) for y in b)
+    require j == len(b) or ahead(keys, hows, a[i], b[j])
+    ensure merged(keys, hows, out + [a[i]], a, i + 1, b, j)
+    x = a[i]
+    o = out + [x]
+    assert rising(keys, hows, o)
+    assert all(has(o, y) for y in a[:i + 1]):
+        if y == x:
+            there(o, len(out))
+        else:
+            stillThere(out, x, y)
+    assert all(has(o, y) for y in b[:j]):
+        stillThere(out, x, y)
+    assert all(all(ahead(keys, hows, y, z) for y in o) for z in b[j:]):
+        if z != b[j]:
+            aheadLeadsOn(keys, hows, x, b[j], z)
+
+proof stillThere(ys: List[int], x: int, v: int):
+    require has(ys, v)
+    ensure has(ys + [x], v)
+    at = indexIn(ys, v, 0).value
+    assert (ys + [x])[at] == v
+    foundAt(ys + [x], v, at, 0)
+
+proof mergedSwap(
+    keys: List[List[record.Value]],
+    hows: List[How],
+    out: List[int],
+    a: List[int],
+    i: int,
+    b: List[int],
+    j: int
+):
+    require merged(keys, hows, out, a, i, b, j)
+    ensure merged(keys, hows, out, b, j, a, i)
+
+proof allMerged(
+    keys: List[List[record.Value]],
+    hows: List[How],
+    out: List[int],
+    a: List[int],
+    b: List[int],
+    lo: int,
+    mid: int,
+    hi: int
+):
+    require lo <= mid <= hi and run(keys, hows, a, lo, mid) and run(keys, hows, b, mid, hi)
+    require merged(keys, hows, out, a, len(a), b, len(b)) and all(lo <= y < hi for y in out)
+    ensure run(keys, hows, out, lo, hi)
+    assert all(has(out, v) for v in range(lo, hi)):
+        if v < mid:
+            assert has(a, v)
+        else:
+            assert has(b, v)
+
+proof isOrder(keys: List[List[record.Value]], hows: List[How], ys: List[int]):
+    require run(keys, hows, ys, 0, len(keys)) and len(ys) == len(keys)
+    ensure ys == order(keys, hows)
+    firstIsRun(keys, hows, len(keys))
+    o = order(keys, hows)
+    oneOrder(keys, hows, ys, o, len(keys))
+
+proof oneOrder(
+    keys: List[List[record.Value]], hows: List[How], ys: List[int], zs: List[int], k: int
+):
+    require rising(keys, hows, ys) and rising(keys, hows, zs)
+    require 0 <= k <= len(ys) and k <= len(zs)
+    require all(has(zs, y) for y in ys) and all(has(ys, z) for z in zs)
+    ensure ys[:k] == zs[:k]
+    decreases k
+    if k > 0:
+        oneOrder(keys, hows, ys, zs, k - 1)
+        notBefore(keys, hows, ys, zs, k - 1)
+        notBefore(keys, hows, zs, ys, k - 1)
+        if ys[k - 1] != zs[k - 1]:
+            aheadOneWay(keys, hows, ys[k - 1], zs[k - 1])
+        assert ys[:k] == ys[:k - 1] + [ys[k - 1]]
+
+proof notBefore(
+    keys: List[List[record.Value]], hows: List[How], ys: List[int], zs: List[int], k: int
+):
+    require rising(keys, hows, ys) and rising(keys, hows, zs)
+    require 0 <= k < len(ys) and k < len(zs)
+    require ys[:k] == zs[:k] and has(zs, ys[k])
+    ensure ys[k] == zs[k] or ahead(keys, hows, zs[k], ys[k])
+    i = indexIn(zs, ys[k], 0).value
+    if i < k:
+        assert ys[:k][i] == zs[:k][i]
+        apart(keys, hows, ys, i, k)
+    elif i > k:
+        assert ahead(keys, hows, zs[k], zs[i])
+        assert zs[i] == ys[k]
+
+proof apart(keys: List[List[record.Value]], hows: List[How], ys: List[int], i: int, j: int):
+    require rising(keys, hows, ys) and 0 <= i < j < len(ys)
+    ensure ahead(keys, hows, ys[i], ys[j]) and ys[i] != ys[j]
+    if ys[i] == ys[j]:
+        aheadOneWay(keys, hows, ys[i], ys[j])
+
+proof aheadOneWay(keys: List[List[record.Value]], hows: List[How], i: int, j: int):
+    require 0 <= i < len(keys) and 0 <= j < len(keys) and ahead(keys, hows, i, j)
+    ensure not ahead(keys, hows, j, i)
+    c = compare(keys[i], keys[j], hows, 0)
+    compareTurned(keys[i], keys[j], hows)
+    assert compare(keys[j], keys[i], hows, 0) == -c
+    if c < 0:
+        assert compare(keys[j], keys[i], hows, 0) > 0
+    else:
+        assert c == 0 and i < j
+        assert not (j < i)
+
+proof atIn(key: List[record.Value], i: int):
+    require 0 <= i < len(key)
+    ensure at(key, i) == key[i]
+
+proof atOut(key: List[record.Value], i: int):
+    require i < 0 or i >= len(key)
+    ensure at(key, i) == record.Null
+
+proof aheadNotSelf(keys: List[List[record.Value]], hows: List[How], i: int):
+    require 0 <= i < len(keys)
+    ensure not ahead(keys, hows, i, i)
+    compareTurned(keys[i], keys[i], hows)
+    assert compare(keys[i], keys[i], hows, 0) == 0

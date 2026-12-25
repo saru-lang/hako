@@ -1,0 +1,303 @@
+use order
+use real
+use record
+use std.math.bits
+use value
+
+impl call(
+    how: How,
+    values: List[record.Value],
+    behind: List[record.Value],
+    by: value.Collation,
+    distinct: bool
+) -> Result[record.Value, Problem]:
+    if distinct:
+        mut those: List[List[record.Value]] = []
+        those.reserve(len(values))
+        mut i = 0
+        while i < len(values):
+            invariant 0 <= i <= len(values)
+            invariant those == [[v] for v in values[:i]]
+            decreases len(values) - i
+            mut one: List[record.Value] = []
+            one.push(values[i].clone())
+            those.push(one)
+            proof:
+                assert those == [[v] for v in values[:i + 1]]
+            i += 1
+        proof:
+            assert those == [[v] for v in values]
+        mut hows: List[order.How] = []
+        hows.push(order.How(by, false))
+        kept = order.firsts(those, hows)
+        mut filtered: List[record.Value] = []
+        mut k = 0
+        while k < len(kept):
+            invariant 0 <= k <= len(kept)
+            invariant filtered == [values[j] for j in kept[:k] if 0 <= j < len(values)]
+            decreases len(kept) - k
+            if 0 <= kept[k] < len(values):
+                filtered.push(values[kept[k]].clone())
+            proof:
+                assert filtered == [values[j] for j in kept[:k + 1] if 0 <= j < len(values)]
+            k += 1
+        proof:
+            assert filtered == [values[j] for j in kept if 0 <= j < len(values)]
+        empty: List[record.Value] = []
+        return ofAll(how, filtered, empty, by)
+    return ofAll(how, values, behind, by)
+
+impl ofAll(
+    how: How, values: List[record.Value], behind: List[record.Value], by: value.Collation
+) -> Result[record.Value, Problem]:
+    match how:
+        case Count:
+            mut count = 0
+            mut i = 0
+            while i < len(values):
+                invariant 0 <= i <= len(values)
+                invariant 0 <= count <= i
+                invariant count == sum(0 if v is Null else 1 for v in values[:i])
+                decreases len(values) - i
+                if not (values[i] is Null):
+                    count += 1
+                proof:
+                    assert count == sum(0 if v is Null else 1 for v in values[:i + 1])
+                i += 1
+            proof:
+                assert count == sum(0 if v is Null else 1 for v in values)
+                assert count <= len(values) and len(values) <= 72057594037927936
+            return Ok(record.Integer(count))
+        case Least:
+            at = furthest(values, false, by)
+            if 0 <= at < len(values):
+                return Ok(values[at].clone())
+            return Ok(record.Null)
+        case Largest:
+            at = furthest(values, true, by)
+            if 0 <= at < len(values):
+                return Ok(values[at].clone())
+            return Ok(record.Null)
+        case Joined:
+            mut allNull = true
+            mut i = 0
+            while i < len(values):
+                invariant 0 <= i <= len(values)
+                invariant allNull == all(v is Null for v in values[:i])
+                decreases len(values) - i
+                if not (values[i] is Null):
+                    allNull = false
+                proof:
+                    assert allNull == all(v is Null for v in values[:i + 1])
+                i += 1
+            proof:
+                assert allNull == all(v is Null for v in values)
+            if allNull:
+                return Ok(record.Null)
+            return Ok(record.Text(joined(values, behind, len(values))))
+        case Sum:
+            all_ = added(values, len(values))
+            if all_.over:
+                return Err(Overflow)
+            if all_.count == 0:
+                return Ok(record.Null)
+            if all_.exact:
+                return Ok(record.Integer(all_.whole))
+            return Ok(value.realOf(floatOf(all_)))
+        case Total:
+            return Ok(value.realOf(floatOf(added(values, len(values)))))
+        case Average:
+            all_ = added(values, len(values))
+            if all_.count == 0:
+                return Ok(record.Null)
+            return Ok(value.realOf(floatOf(all_) / float(all_.count)))
+
+impl joined(values: List[record.Value], behind: List[record.Value], n: int) -> Bytes:
+    mut out: Bytes = []
+    mut hasAny = false
+    if n > 0:
+        mut i = 0
+        while i < n:
+            invariant 0 <= i <= n and n <= len(values)
+            invariant out == joined(values, behind, i)
+            invariant hasAny == (not all(v is Null for v in values[:i]))
+            decreases n - i
+            if not (values[i] is Null):
+                if hasAny:
+                    if i < len(behind):
+                        out.append(value.textOf(behind[i]))
+                        proof:
+                            assert out == joined(values, behind, i) + value.textOf(behind[i])
+                    else:
+                        out.append(",")
+                        proof:
+                            assert out == joined(values, behind, i) + ","
+                else:
+                    proof:
+                        joinedAllNull(values, behind, i)
+                        assert joined(values, behind, i) == []
+                out.append(value.textOf(values[i]))
+                proof:
+                    assert out == joined(values, behind, i + 1)
+                hasAny = true
+            else:
+                proof:
+                    assert out == joined(values, behind, i + 1)
+            i += 1
+        proof:
+            assert i == n and out == joined(values, behind, n)
+    proof:
+        assert n <= 0 or out == joined(values, behind, n)
+    return out
+
+proof joinedAllNull(values: List[record.Value], behind: List[record.Value], n: int):
+    require 0 <= n <= len(values) and all(v is Null for v in values[:n])
+    ensure joined(values, behind, n) == []
+    decreases n
+    if n > 0:
+        joinedAllNull(values, behind, n - 1)
+
+impl added(values: List[record.Value], n: int) -> Adding:
+    mut a = Adding(0, true, 0, Floats(0.0, 0.0), false)
+    if n > 0:
+        mut i = 0
+        while i < n:
+            invariant 0 <= i <= n and n <= len(values)
+            invariant a == added(values, i)
+            invariant a.count <= i
+            decreases n - i
+            proof:
+                before = a
+                assert before == added(values, i)
+                assert before.count <= i
+                assert i < value.most
+            if values[i] is Null:
+                proof:
+                    assert with(before, values[i]) == before
+                    assert a == added(values, i + 1)
+            else:
+                x = numeric(values[i])
+                match x:
+                    case Integer(n2):
+                        if not a.exact:
+                            proof:
+                                assert a.count < value.most
+                            a = Adding(a.count + 1, false, 0, plusWhole(a.floats, n2), a.over)
+                            proof:
+                                assert a == with(before, values[i])
+                        else:
+                            mut fits = false
+                            if n2 >= 0:
+                                proof:
+                                    assert 0 <= value.most - n2 and value.most - n2 <= value.most
+                                bound = value.most - n2
+                                if a.whole <= bound:
+                                    fits = true
+                            else:
+                                proof:
+                                    assert value.least <= n2 + value.most
+                                        and n2 + value.most <= value.most
+                                t = n2 + value.most
+                                proof:
+                                    assert 0 <= t + 1 and t + 1 <= value.most
+                                u = t + 1
+                                proof:
+                                    assert value.least <= -u and -u <= value.most
+                                    assert -u == value.least - n2
+                                bound = -u
+                                if a.whole >= bound:
+                                    fits = true
+                            if fits:
+                                proof:
+                                    assert value.least <= a.whole + n2
+                                        and a.whole + n2 <= value.most
+                                    assert a.count < value.most
+                                a = Adding(a.count + 1, true, a.whole + n2, a.floats, false)
+                                proof:
+                                    assert a == with(before, values[i])
+                            else:
+                                proof:
+                                    assert not (
+                                        value.least <= a.whole + n2 and a.whole + n2 <= value.most
+                                    )
+                                    assert a.count < value.most
+                                a = Adding(
+                                    a.count + 1, false, 0, plusWhole(startAt(a.whole), n2), true
+                                )
+                                proof:
+                                    assert a == with(before, values[i])
+                    case _:
+                        proof:
+                            assert a.count < value.most
+                        floats = startAt(a.whole) if a.exact else a.floats
+                        a = Adding(
+                            a.count + 1, false, 0, plus(floats, value.floatOf(values[i])), false
+                        )
+                        proof:
+                            assert a == with(before, values[i])
+                proof:
+                    assert a.count == before.count + 1
+                    assert a.count <= i + 1
+                    assert a == added(values, i + 1)
+            i += 1
+        proof:
+            assert i == n and a == added(values, n)
+    proof:
+        assert n <= 0 or a == added(values, n)
+    return a
+
+impl numeric(v: record.Value) -> record.Value:
+    match v:
+        case Text(s):
+            found = value.leading(s)
+            if found.alone:
+                return found.value.clone()
+            return v.clone()
+        case _:
+            return v.clone()
+
+impl small(n: int) -> int:
+    r = n & 16383
+    proof:
+        bits.bothLow(n, 14)
+        assert n & 16383 == n % 16384
+        assert r == n % 16384
+        assert 0 <= r and r < 16384
+    if n < 0 and r != 0:
+        proof:
+            q = n // 16384
+            assert n == q * 16384 + r
+            assert -n == (-q - 1) * 16384 + (16384 - r)
+            assert 0 < 16384 - r and 16384 - r < 16384
+            bits.divided(-n, 16384, -q - 1, 16384 - r)
+            assert (-n) % 16384 == 16384 - r
+        return r - 16384
+    proof:
+        if n < 0:
+            q = n // 16384
+            assert n == q * 16384
+            assert -n == (-q) * 16384
+            bits.divided(-n, 16384, -q, 0)
+            assert (-n) % 16384 == 0
+    return r
+
+impl furthestOf(values: List[record.Value], largest: bool, by: value.Collation, n: int) -> int:
+    mut best = -1
+    if n > 0:
+        mut i = 0
+        while i < n:
+            invariant 0 <= i <= n and n <= len(values)
+            invariant best == furthestOf(values, largest, by, i)
+            decreases n - i
+            if best < 0 or values[best] is Null:
+                best = i
+            elif not (values[i] is Null):
+                found = value.compare(values[i], values[best], by)
+                if found > 0 if largest else found < 0:
+                    best = i
+            i += 1
+        proof:
+            assert i == n and best == furthestOf(values, largest, by, n)
+    proof:
+        assert n <= 0 or best == furthestOf(values, largest, by, n)
+    return best
