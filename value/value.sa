@@ -1017,3 +1017,160 @@ impl leading(s: Bytes) -> Leading:
     proof:
         assert wholeOf(found) is None or wholeOf(found).value < least or wholeOf(found).value > most
     return Leading(record.Real(nearest(found)), alone)
+
+impl clamped(n: int) -> int:
+    proof:
+        assert -9223372036854775807 - 1 == least
+    if n < -9223372036854775807 - 1:
+        return -9223372036854775807 - 1
+    if n > most:
+        return most
+    return n
+
+impl numberOf(v: record.Value) -> record.Value:
+    match v:
+        case Null:
+            return record.Null
+        case Integer(n):
+            return record.Integer(n)
+        case Real(x):
+            return record.Real(x)
+        case Text(s):
+            return leading(s).value.clone()
+        case Blob(s):
+            return leading(s).value.clone()
+
+impl integerOf(v: record.Value) -> n: int:
+    match v:
+        case Null:
+            return 0
+        case Integer(n):
+            return clamped(n)
+        case Real(x):
+            return truncated(x)
+        case Text(s):
+            return leadingWhole(s)
+        case Blob(s):
+            return leadingWhole(s)
+
+impl floatOf(v: record.Value) -> float:
+    match numberOf(v):
+        case Integer(n):
+            return float(clamped(n))
+        case Real(x):
+            return x
+        case _:
+            return 0.0
+
+impl floating(v: record.Value) -> record.Value:
+    match v:
+        case Integer(n):
+            return record.Real(float(clamped(n)))
+        case _:
+            return v.clone()
+
+impl asNumber(v: record.Value) -> record.Value:
+    match v:
+        case Text(s):
+            found = leading(s)
+            if found.alone:
+                return found.value.clone()
+            return v.clone()
+        case _:
+            return v.clone()
+
+impl cast(v: record.Value, to: Affinity) -> record.Value:
+    if v is Null:
+        return record.Null
+    match to:
+        case Raw:
+            if v is Blob:
+                return v.clone()
+            return record.Blob(textOf(v))
+        case Textual:
+            return record.Text(textOf(v))
+        case Numeric:
+            if v is Integer or v is Real:
+                return v.clone()
+            return shortened(numberOf(v))
+        case Whole:
+            return record.Integer(integerOf(v))
+        case Floating:
+            return floating(numberOf(v))
+
+impl kept(v: record.Value, by: Affinity) -> record.Value:
+    match by:
+        case Raw:
+            return v.clone()
+        case Textual:
+            if v is Integer or v is Real:
+                return record.Text(textOf(v))
+            return v.clone()
+        case Numeric:
+            return shortened(asNumber(v))
+        case Whole:
+            return shortened(asNumber(v))
+        case Floating:
+            return floating(asNumber(v))
+
+impl sides(
+    a: record.Value,
+    ofA: Option[Affinity],
+    b: record.Value,
+    ofB: Option[Affinity]
+) -> Sides:
+    if isNumeric(ofA) or isNumeric(ofB):
+        return Sides(asNumber(a), asNumber(b))
+    if ofA == Some(Textual) and ofB is None or ofA is None and ofB == Some(Textual):
+        return Sides(kept(a, Textual), kept(b, Textual))
+    return Sides(a.clone(), b.clone())
+
+impl truth(v: record.Value) -> Option[bool]:
+    match numberOf(v):
+        case Integer(n):
+            return Some(n != 0)
+        case Real(x):
+            proof:
+                worthZero(x)
+            w = float.bits(x) % 0x8000000000000000
+            return Some(w != 0)
+        case _:
+            return None
+
+impl negated(v: record.Value) -> record.Value:
+    if v is Null:
+        return record.Null
+    match numberOf(v):
+        case Integer(n):
+            proof:
+                assert -9223372036854775807 - 1 == least
+            if n > -9223372036854775807 - 1:
+                proof:
+                    assert n >= -9223372036854775807
+                    assert -n >= -9223372036854775807 and -n <= 9223372036854775807
+                return record.Integer(-n)
+            proof:
+                assert n == least
+                assert -9223372036854775807 - 1 == least
+                assert float(-9223372036854775807 - 1) == float(least)
+            return record.Real(-float(-9223372036854775807 - 1))
+        case Real(x):
+            return record.Real(-x)
+        case _:
+            return record.Null
+
+impl inverted(v: record.Value) -> record.Value:
+    proof:
+        assert -9223372036854775807 - 1 == least
+    if v is Null:
+        return record.Null
+    n = integerOf(v)
+    if n == -9223372036854775807 - 1:
+        proof:
+            assert -n - 1 == most
+        return record.Integer(most)
+    proof:
+        assert n > least and n <= most
+        assert -n >= -9223372036854775807 and -n <= 9223372036854775807
+        assert -n - 1 >= least and -n - 1 <= most
+    return record.Integer(-n - 1)

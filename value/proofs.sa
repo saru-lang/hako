@@ -884,3 +884,32 @@ proof powerAtBounded(s: Bytes, i: int):
             assert powerAt(s, i) == -0x1000000000000
         else:
             assert powerAt(s, i) == found.value
+
+proof worthZero(x: float):
+    ensure (real.worth(x) == 0) == (float.bits(x) % 0x8000000000000000 == 0)
+    worthFormula(x)
+    word = float.bits(x)
+    size = word % 0x8000000000000000
+    power = size // 0x10000000000000
+    m = size % 0x10000000000000
+    assert 0 <= word and word < 0x10000000000000000
+    assert 0 <= size and size < 0x8000000000000000
+    assert 0 <= power and power <= 2047
+    if power == 0:
+        assert m == size
+        assert real.worth(x) == (-m if word >= 0x8000000000000000 else m)
+        assert (real.worth(x) == 0) == (size == 0)
+    else:
+        assert power >= 1
+        assert size >= 0x10000000000000
+        assert m + 0x10000000000000 >= 0x10000000000000
+        assert bits.two(power - 1) >= 1
+        assert (m + 0x10000000000000) * bits.two(power - 1) > 0
+        assert real.worth(x)
+            == (
+                -((m + 0x10000000000000) * bits.two(power - 1))
+                    if word >= 0x8000000000000000
+                    else (m + 0x10000000000000) * bits.two(power - 1)
+            )
+        assert real.worth(x) != 0
+        assert size != 0
