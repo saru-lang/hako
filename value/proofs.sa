@@ -1,6 +1,7 @@
 use real
 use record
 use std.math.bits
+use std.strconv
 use std.strings
 
 proof compareTurned(a: record.Value, b: record.Value, by: Collation):
@@ -799,3 +800,168 @@ proof worthNegativeFalls(x: float, y: float):
                 else (sy % 0x10000000000000 + 0x10000000000000)
                     * bits.two(sy // 0x10000000000000 - 1)
         )
+
+proof digitsEndSlice(s: Bytes, i: int):
+    require 0 <= i and i <= len(s)
+    ensure digitsEnd(s[i:], 0) == digitsEnd(s, i) - i
+    digitsEndShift(s, i, 0)
+
+proof digitsEndShift(s: Bytes, i: int, j: int):
+    require 0 <= i and i <= len(s) and 0 <= j and j <= len(s) - i
+    ensure digitsEnd(s[i:], j) == digitsEnd(s, i + j) - i
+    decreases len(s) - i - j
+    if j >= len(s) - i:
+        assert len(s[i:]) == len(s) - i
+        assert digitsEnd(s[i:], j) == j
+        assert digitsEnd(s, i + j) == i + j
+    elif not strconv.isDigit(s[i + j]):
+        assert s[i:][j] == s[i + j]
+        assert digitsEnd(s[i:], j) == j
+        assert digitsEnd(s, i + j) == i + j
+    else:
+        assert s[i:][j] == s[i + j]
+        assert digitsEnd(s[i:], j) == digitsEnd(s[i:], j + 1)
+        assert digitsEnd(s, i + j) == digitsEnd(s, i + j + 1)
+        digitsEndShift(s, i, j + 1)
+
+proof digitsEndMeansAll(s: Bytes, i: int):
+    require 0 <= i and i <= len(s) and digitsEnd(s, i) == len(s)
+    ensure all(strconv.isDigit(c) for c in s[i:])
+    decreases len(s) - i
+    if i >= len(s):
+        assert s[i:] == ""
+    else:
+        assert strconv.isDigit(s[i])
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        assert digitsEnd(s, i + 1) == len(s)
+        digitsEndMeansAll(s, i + 1)
+        assert strconv.isDigit(s[i])
+        assert all(strconv.isDigit(c) for c in s[i:])
+
+proof wholeOfDigits(s: Bytes, from: int, digits: Bytes):
+    require 0 <= from and from <= len(s) and from == signEnd(s, 0)
+    require from < len(s) and digits == s[from:] and len(digits) > 0
+    require all(strconv.isDigit(c) for c in digits)
+    ensure wholeOf(s)
+        == Some(
+            -strconv.numberFirst(digits, len(digits))
+                if s[0] == '-'
+                else strconv.numberFirst(digits, len(digits))
+        )
+    assert s[from:] == digits
+    digitsEndAll(digits, 0)
+    assert digitsEnd(digits, 0) == len(digits)
+    assert strconv.number(digits) == strconv.numberFirst(digits, len(digits))
+    assert wholeOf(s) == Some(-strconv.number(digits) if s[0] == '-' else strconv.number(digits))
+
+proof digitsEndAll(s: Bytes, i: int):
+    require 0 <= i and i <= len(s) and all(strconv.isDigit(c) for c in s[i:])
+    ensure digitsEnd(s, i) == len(s)
+    decreases len(s) - i
+    if i >= len(s):
+        assert digitsEnd(s, i) == i
+        assert i == len(s)
+    else:
+        assert strconv.isDigit(s[i])
+        assert digitsEnd(s, i) == digitsEnd(s, i + 1)
+        assert all(strconv.isDigit(c) for c in s[i + 1:])
+        digitsEndAll(s, i + 1)
+
+proof powerAtBounded(s: Bytes, i: int):
+    ensure -0x1000000000000 <= powerAt(s, i) and powerAt(s, i) <= 0x1000000000000
+    if i < 0 or i >= len(s):
+        assert powerAt(s, i) == 0
+    else:
+        found = wholeOf(s[i + 1:])
+        if found is None:
+            assert powerAt(s, i) == 0
+        elif found.value > 0x1000000000000:
+            assert powerAt(s, i) == 0x1000000000000
+        elif found.value < -0x1000000000000:
+            assert powerAt(s, i) == -0x1000000000000
+        else:
+            assert powerAt(s, i) == found.value
+
+proof worthZero(x: float):
+    ensure (real.worth(x) == 0) == (float.bits(x) % 0x8000000000000000 == 0)
+    worthFormula(x)
+    word = float.bits(x)
+    size = word % 0x8000000000000000
+    power = size // 0x10000000000000
+    m = size % 0x10000000000000
+    assert 0 <= word and word < 0x10000000000000000
+    assert 0 <= size and size < 0x8000000000000000
+    assert 0 <= power and power <= 2047
+    if power == 0:
+        assert m == size
+        assert real.worth(x) == (-m if word >= 0x8000000000000000 else m)
+        assert (real.worth(x) == 0) == (size == 0)
+    else:
+        assert power >= 1
+        assert size >= 0x10000000000000
+        assert m + 0x10000000000000 >= 0x10000000000000
+        assert bits.two(power - 1) >= 1
+        assert (m + 0x10000000000000) * bits.two(power - 1) > 0
+        assert real.worth(x)
+            == (
+                -((m + 0x10000000000000) * bits.two(power - 1))
+                    if word >= 0x8000000000000000
+                    else (m + 0x10000000000000) * bits.two(power - 1)
+            )
+        assert real.worth(x) != 0
+        assert size != 0
+
+proof mulModWord(x: int, k: int):
+    require 0 <= k and k < 64
+    ensure (x % 0x10000000000000000) * bits.two(k) % 0x10000000000000000
+        == x * bits.two(k) % 0x10000000000000000
+    M = 0x10000000000000000
+    q = x // M
+    r = x % M
+    bits.divided(x, M, q, r)
+    assert x == M * q + r
+    assert 0 <= r and r < M
+    t = bits.two(k)
+    assert t >= 1
+    assert x * t == M * (q * t) + r * t
+    q2 = r * t // M
+    r2 = r * t % M
+    bits.divided(r * t, M, q2, r2)
+    assert r * t == M * q2 + r2
+    assert x * t == M * (q * t + q2) + r2
+    assert 0 <= r2 and r2 < M
+    bits.divided(x * t, M, q * t + q2, r2)
+    assert r * t % M == r2
+    assert (r * t) % M == (x * t) % M
+
+proof floorDivPow(x: int, k: int):
+    require x < 0 and 1 <= k and k <= 62
+    ensure x // bits.two(k) == -((-(x + 1)) // bits.two(k)) - 1
+    m = -(x + 1)
+    t = bits.two(k)
+    assert m >= 0
+    assert t >= 1
+    q = m // t
+    r = m % t
+    bits.divided(m, t, q, r)
+    assert m == t * q + r
+    assert 0 <= r and r < t
+    R = t - r - 1
+    assert 0 <= R and R < t
+    assert x == t * (-q - 1) + R
+    bits.divided(x, t, -q - 1, R)
+
+proof setSame(a: List[int], i: int, x: int):
+    require 0 <= i and i < len(a)
+    ensure set(a, i, x)[i] == x
+    pass
+
+proof setOther(a: List[int], i: int, x: int, j: int):
+    require 0 <= i and i < len(a) and 0 <= j and j < len(a) and i != j
+    ensure set(a, i, x)[j] == a[j]
+    pass
+
+proof setLen(a: List[int], i: int, x: int):
+    require 0 <= i and i < len(a)
+    ensure len(set(a, i, x)) == len(a)
+    pass
